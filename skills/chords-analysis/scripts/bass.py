@@ -56,20 +56,28 @@ def midi_to_hz(midi: float) -> float:
 
 # ---------------------------------------------------------------- 音符来源
 
-def _basic_pitch_model():
+def basic_pitch_model():
     """模型加载很贵,进程内只建一次。"""
     global _MODEL
     if _MODEL is None:
-        from basic_pitch import ICASSP_2022_MODEL_PATH
+        from basic_pitch import (
+            ICASSP_2022_MODEL_PATH,
+            ONNX_PRESENT,
+            FilenameSuffix,
+            build_icassp_2022_model_path,
+        )
         from basic_pitch.inference import Model
-        _MODEL = Model(ICASSP_2022_MODEL_PATH)
+        model_path = ICASSP_2022_MODEL_PATH
+        if sys.platform == "darwin" and ONNX_PRESENT:
+            model_path = build_icassp_2022_model_path(FilenameSuffix.onnx)
+        _MODEL = Model(model_path)
     return _MODEL
 
 
 def notes_from_basic_pitch(path, onset_thr=0.5, frame_thr=0.3, min_note_ms=60):
     """basic-pitch:onset 驱动的事件检测,对拨弦低音比连续 F0 跟踪可靠。"""
     from basic_pitch.inference import predict
-    model = _basic_pitch_model()
+    model = basic_pitch_model()
     _, _, events = predict(str(path), model, onset_threshold=onset_thr,
                            frame_threshold=frame_thr,
                            minimum_note_length=min_note_ms)

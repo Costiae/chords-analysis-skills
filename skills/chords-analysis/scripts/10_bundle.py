@@ -7,6 +7,7 @@
 
   先看什么   -> .review.html(核对页)
   要演奏     -> .lead.musicxml / .score.musicxml / .score.mid
+  要修扒谱   -> .transcribed.musicxml / .transcribed.mscz
   要分析     -> .analysis.md / .map.md / .localkeys.md / .materials.md
   要数据     -> .chords.json / .voices.json / .transcription.json
 
@@ -30,6 +31,8 @@ ARTIFACTS = [
     ("lead.musicxml", "功能谱", "旋律 + 和弦符号 + 段落标记", 1),
     ("score.musicxml", "三声部总谱", "旋律 + 低音 + 生成和声", 1),
     ("score.mid", "带速度表的 MIDI", "可导入 DAW,小节对齐", 1),
+    ("transcribed.musicxml", "分轨扒谱草稿 (MusicXML)", "可编辑的实际转写音符", 1),
+    ("transcribed.mscz", "分轨扒谱工程 (MuseScore)", "原生 MSCZ，可在 MuseScore 中改谱", 1),
     ("analysis.md", "分析报告", "调性/离调/材料/低音", 2),
     ("map.md", "和声地图", "小节网格 + 级数 + n-gram", 2),
     ("localkeys.md", "段内调性核验", "覆盖率缺口 + 离调方向", 2),
@@ -37,6 +40,10 @@ ARTIFACTS = [
     ("chords.json", "标准数据", "chords-v1(权威)", 3),
     ("voices.json", "声部数据", "旋律/低音音符与诊断", 3),
     ("transcription.json", "转写事件", "分轨音符 + MIDI", 3),
+    ("score-analysis.json", "谱面数值化", "按小节和声部的音符、时值与记谱信息", 3),
+    ("composition.json", "作曲分析数据", "古典、爵士与现代和声的谱面证据", 3),
+    ("score-review.html", "作曲分析与复核", "分小节查看观察项和修订音高", 2),
+    ("band-evidence.json", "乐队编配素材", "和声、节拍与分轨候选", 3),
     ("midi", "原始 MIDI", "未量化,仅调试用", 3),
     ("lab", "MIREX .lab", "和弦时间标签", 3),
     ("score.json", "谱面自检", "小节/量化/丢弃统计", 3),
@@ -180,6 +187,8 @@ def render(tracks, title, outdir):
  橙色=两引擎冲突，红色=被八度修正的音。<br>
  <b>要演奏</b>：<code>.lead.musicxml</code>（旋律+和弦符号）或 <code>.score.musicxml</code>
  （加低音与生成和声），<code>.score.mid</code> 带速度表，可直接进 DAW。<br>
+ <b>要修扒谱</b>：<code>.transcribed.musicxml</code> 是分轨模型转写的可编辑草稿，
+ 启用 MuseScore 导出时还有 <code>.transcribed.mscz</code> 工程。<br>
  <b>要分析</b>：<code>.analysis.md</code> 是结论，<code>.map.md</code> 是小节级证据，
  <code>.localkeys.md</code> 核验段级调性，<code>.materials.md</code> 给出材料号。<br>
  <b>边界</b>：旋律是单声部且经八度修正；和声声部由和弦符号生成，不是转写；

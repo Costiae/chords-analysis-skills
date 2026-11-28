@@ -38,23 +38,37 @@ features are required.
 ```powershell
 # Windows
 powershell -ExecutionPolicy Bypass -File deploy.ps1
-
-# macOS / Linux
-bash deploy.sh
 ```
 
-This creates a self-contained `.venv39` (Python 3.9 via `uv`) and `.cache/` in the
-repo root, installs every pinned dependency, fetches model weights (mirror-aware,
-sha256-verified) and runs a smoke test. No conda, no admin rights, nothing large
-written to the system drive. Delete `.cache/` freely — weights come back on demand.
+```sh
+# macOS (Apple Silicon, native arm64 terminal)
+brew install uv ffmpeg
+# macOS / Linux, from the repository root
+bash deploy.sh
+.venv39/bin/python -W ignore skills/chords-analysis/scripts/run_all.py "audio/song.m4a" --outdir out
+```
+
+Deployment creates a Python 3.9 `.venv39` in the repository, installs the pinned
+dependencies, checks that they import and prefetches the models listed in the manifest.
+`run_all.py` reuses the deployment cache. On macOS and Linux,
+`bash deploy.sh --skip-weights` installs dependencies only, and
+`CHORDS_HF_MIRROR=none bash deploy.sh` uses the official Hugging Face endpoint.
+Keep `.cache/python` on macOS and Linux while using `.venv39`. Model caches can be
+regenerated. Demucs downloads its checkpoint on first use via its own cache.
+
+On macOS, run `xcode-select --install` if the madmom build needs a compiler.
+The Apple Silicon profile uses CPU for PyTorch and the ONNX version of Basic Pitch.
+The pinned PyTorch release ships macOS wheels for Apple Silicon. Intel Macs
+would need a separate PyTorch version and validation.
 
 ### Manual setup
 
 ```sh
 cd skills/chords-analysis
-python scripts/setup_env.py   # prints the interpreter to use (PY below)
+python3 scripts/setup_env.py   # prints the interpreter to use (PY below)
 ```
 
+On Windows, use `python` in place of `python3`.
 The script auto-routes to Python 3.9: local `.venv` if already 3.9, otherwise `uv`,
 otherwise conda. madmom 0.16.1 constraints are handled automatically
 (`numpy<1.24`, `setuptools<81`, `cython` + `--no-build-isolation`).
@@ -73,10 +87,11 @@ audio/xxx.flac
   │  scripts/run_all.py         ← one-shot orchestrator (per-layer OK/SKIP report)
   │
   ├─ 01_extract.py             chords: BTC-170 + madmom-cnn ensemble (falls back to madmom×2)
-  ├─ 01b_structure.py          segments, beats, downbeats, BPM, meter, tempo curve
-  ├─ 01c_voices.py             demucs stems → pyin melody (key evidence) + bass.py (event-based bass)
+  ├─ 01c_voices.py             aligned stereo Demucs stems → melody and bass evidence
+  ├─ 01b_structure.py          segments, beats, downbeats, BPM, meter, tempo curve from shared stems
   ├─ 01d_quality.py            template quality refinement (skipped when BTC active)
   ├─ 01e_transcribe.py         Basic Pitch per stem → MIDI + note events
+  │  transcription_score.py   note events → editable MusicXML and optional MuseScore project
   ▼
 out/xxx.struct.json / xxx.voices.json / xxx.quality.json / xxx.transcription.json
   │  scripts/02_format.py      fuse into chords-v1: bar/beat/section/bass per chord,
@@ -160,10 +175,148 @@ dedicated score model, and it says so in the part names.
 - Not transcribed: drums, piano/guitar voicing (which notes, which position),
   performance techniques, lyrics. Tab export is therefore not meaningful yet.
 
-Honest gaps: instrument identification beyond the four demucs stems, dense
-polyphonic transcription, and **no real-recording ground truth** — the POP909
+Remaining gaps include reliable instrument attribution in dense mixes, dense
+polyphonic transcription, and **no real-recording ground truth**. The POP909
 harness uses synthesized audio, so it validates the chain and relative changes,
 not absolute accuracy on commercial recordings.
+
+## Reviewing instrument candidates
+
+```sh
+.venv39/bin/python -W ignore skills/chords-analysis/scripts/run_all.py \
+  "audio/song.wav" --outdir out --transcription-profile detailed
+```
+
+The standard profile shares four stereo stems between voices, structure, and
+transcription. `detailed` also runs `htdemucs_6s` on the same timeline. It uses
+its guitar, piano, and residual accompaniment stems as additional listening
+evidence. The six-source model downloads on first use. Each separation manifest
+records the original file hash, model, sample count, and stem paths.
+
+Review `*.transcription.json` and its per-track MIDI together. `candidates`
+preserves model detections for inspection. `notes` contains the processed note
+events used for MIDI. Guitar and piano labels are model estimates. Check them
+against the stems and mix, especially where instruments bleed between tracks.
+Open the MusicXML review score for melody, bass, and generated harmony.
+
+## Editable transcription draft
+
+Audio analysis also writes `<name>.transcribed.musicxml` from the processed note
+events. Open it in MuseScore to edit the transcribed parts. The draft includes
+each pitched track with notes, preserves overlapping durations as separate
+voices, and ties notes across barlines. It uses a sixteenth-note grid and any
+available matching `*.struct.json` for tempo and meter. Without detected barlines
+it uses a regular grid. The fallback is 120 BPM in 4/4 when timing data is absent.
+Drums and pitch bends stay outside this pitched-note draft.
+
+```sh
+PY=.venv39/bin/python
+SCRIPTS=skills/chords-analysis/scripts
+"$PY" "$SCRIPTS/run_all.py" "audio/song.wav" --outdir out --transcription-profile detailed --transcription-mscz
+"$PY" "$SCRIPTS/transcription_score.py" "out/song.transcription.json" --mscz
+```
+
+The flags above also write `<name>.transcribed.mscz` using an installed MuseScore
+Studio. The first command runs audio analysis. The second reuses an existing
+transcription without loading audio models. The standalone command accepts
+`--struct`, `--bpm`, and `--meter` to supply timing data for older transcriptions.
+Export refreshes the generated MusicXML. Save edits to a separate file or to
+the MSCZ project. To replace an existing MSCZ deliberately, add
+`--mscz --overwrite-project` to the standalone command.
+
+## Band arrangement and score analysis
+
+The bundled [Audio to Band Score workflow](skills/chords-analysis/vendor/audio-to-band-score/SKILL.md)
+covers five-piece arranging, difficulty and tuning choices, TAB, playability
+repair, evidence audits, and MSCZ/PDF/MIDI export. Ask the skill to arrange an
+audio file for the band, or use the CLI for an existing event file.
+
+```sh
+PY=.venv39/bin/python
+SCRIPTS=skills/chords-analysis/scripts
+"$PY" "$SCRIPTS/run_all.py" "audio/song.wav" --outdir out --prepare-band
+"$PY" "$SCRIPTS/band_score.py" --help
+"$PY" "$SCRIPTS/band_score.py" build --events work/events.json \
+  --output work/band.musicxml --report work/playability.json
+"$PY" "$SCRIPTS/band_score.py" export --score work/band.musicxml \
+  --events work/events.json --playability-report work/playability.json \
+  --rhythm-evidence work/rhythm-evidence.json --fidelity-evidence work/fidelity-evidence.json \
+  --out-dir work/export --name song_band
+"$PY" "$SCRIPTS/run_all.py" work/events.json --outdir out
+```
+
+`--prepare-band` collects the existing harmony, rhythm and separated candidates
+into `*.band-evidence.json`. For the upstream fine-tuned four-source plus
+six-source comparison and its standalone evidence scripts, run `band_score.py
+separate --profile high`. Authored `events.json`, independent rhythm evidence,
+and independent pitch evidence feed the documented review and export steps.
+Install MuseScore Studio for native conversion. Its standard Apple Silicon app
+installation is detected automatically. `MUSESCORE_BIN` selects another executable.
+
+Use the same `run_all.py` entry point to read compact band events, MusicXML, MXL,
+MIDI, MSCZ, or MSCX. `*.score-analysis.json` records exact rational quarter-note
+positions and durations, notes and rests by part and measure, tempo/meter/key
+markers, and per-part pitch and onset summaries. This export is also produced
+for the standard audio-analysis score.
+
+## Composition analysis and listening review
+
+```sh
+PY=.venv39/bin/python
+SCRIPTS=skills/chords-analysis/scripts
+"$PY" "$SCRIPTS/score_workbench.py" score.musicxml --audio recording.wav --outdir out --serve
+```
+
+Open the loopback URL printed by the command. Select a measure to loop audio,
+adjust its starting anchor, or edit a pitch and recompute the observations.
+The page exports revisions as `score-edits-v1` JSON. Apply them to the original
+score with `--edits`. Supply `--order order.json` with an array such as
+`[1, 2, 1, 2, 3]` for the recorded repeat order. `--anchors anchors.json`
+accepts objects such as `{"q":"8","seconds":4.2}` on the performed timeline.
+Alignment uses chroma and attack features, and starts as a review draft.
+
+`*.composition.json` contains classical Roman numerals and cadence candidates,
+jazz progressions, extensions and guide-tone targets, plus modern pitch-class
+sets, interval vectors, quartal stacks, clusters, parallel voicings and pedals.
+It also records voice motion, repeated interval/rhythm patterns and per-measure
+texture. The review includes note-based hypotheses alongside authored chord
+symbols. Printed PDFs and images can be supplied with `--omr-bin /path/to/audiveris`.
+
+## Benchmarking transcription on annotated recordings
+
+```sh
+uv venv --python 3.12 .cache/model-env
+uv pip install --python .cache/model-env/bin/python \
+  -r skills/chords-analysis/requirements-transcription.txt
+"$PY" "$SCRIPTS/transcription_eval.py" clips.json --output out/benchmark.json \
+  --adtof-bin .cache/model-env/bin/adtof --mt3-bin .cache/model-env/bin/mt3-infer
+```
+
+Both model arguments are optional. The pinned [ADTOF PyTorch](https://github.com/xavriley/ADTOF-pytorch)
+and [MT3-Infer](https://github.com/openmirlab/mt3-infer) dependencies use a separate Python
+3.12 environment. MT3-Infer's automatic YourMT3 download uses Git LFS, and it can
+also read a checkpoint already present under `MT3_CHECKPOINT_DIR`.
+To compare existing outputs, use a manifest such as:
+
+```json
+{"schema":"transcription-benchmark-v1","clips":[{
+  "id":"clip-01","audio":"clip.wav","drum_audio":"aligned-drums.wav",
+  "annotation_source":"Independent note and drum annotation",
+  "reference":"reference.json",
+  "predictions":{"baseline":"song.transcription.json"},
+  "drum_map":{"35":36,"46":42}
+}]}
+```
+
+Paths are relative to the manifest. Notes in JSON contain `start`, `end`, `midi`
+and `stem` (or `instrument`). MIDI inputs use the percussion flag and General
+MIDI programs, with optional `reference_roles` and per-model `prediction_roles`
+for overrides. `prediction_scope` restricts a model to annotated roles. Reports
+include per-instrument onset/offset scores, per-drum-class scores, candidate
+octave errors, clip coverage, and runtime when the evaluator runs a model.
+For a real drum benchmark, [MDB Drums++](https://github.com/xavriley/MDBDrumsPlusPlus)
+provides recordings with separate MIDI annotations. Map any instrument aliases
+to a shared drum class in the manifest to compare models with different kits.
 
 ## Next: multi-instrument transcription (separate environment)
 

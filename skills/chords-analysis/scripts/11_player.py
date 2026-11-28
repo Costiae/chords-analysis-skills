@@ -551,7 +551,10 @@ def main():
     outdir = Path(args.outdir)
     name = src.name.replace(".chords.json", "")
 
-    audio_src = Path(args.audio) if args.audio else find_audio(outdir, name)
+    recorded_source = (doc.get("song") or {}).get("source_file")
+    audio_src = Path(args.audio or recorded_source) if args.audio or recorded_source else None
+    if audio_src is None or not audio_src.is_file():
+        audio_src = find_audio(outdir, name)
     audio_rel = ensure_preview(audio_src, outdir, name) if audio_src else None
     if audio_rel is None and audio_src:
         audio_rel = Path(os.path.relpath(audio_src.resolve(), outdir.resolve())).as_posix()

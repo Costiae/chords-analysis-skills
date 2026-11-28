@@ -28,6 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import engines as ENG
+from separation import source_id
 
 AUDIO_EXT = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aiff", ".aif", ".wma"}
 
@@ -112,7 +113,7 @@ def audio_duration(audio: Path):
         return None
 
 
-def resample_44k(audio: Path, tmpdir: Path) -> Path:
+def resample_44k(audio: Path, tmpdir: Path, digest=None) -> Path:
     """madmom 频谱链按 44.1kHz 设计;hi-res 音频(48k/96k)会降低识别精度,
     统一重采样到 44.1k 单声道再分析(与 01b_structure.py 保持一致)。"""
     import librosa, soundfile as sf
@@ -120,7 +121,7 @@ def resample_44k(audio: Path, tmpdir: Path) -> Path:
     if abs(sr - 44100) < 1:
         return audio
     tmpdir.mkdir(parents=True, exist_ok=True)
-    dest = tmpdir / f"{audio.stem}.44k.wav"
+    dest = tmpdir / f"{audio.stem}.{(digest or source_id(audio))[:16]}.44k.wav"
     if not dest.exists():
         y44 = librosa.resample(y, orig_sr=sr, target_sr=44100)
         sf.write(str(dest), y44, 44100)
@@ -130,7 +131,9 @@ def resample_44k(audio: Path, tmpdir: Path) -> Path:
 
 def process(audio: Path, outdir: Path, engine_arg: str):
     orig_stem = audio.stem
-    audio = resample_44k(audio, outdir / ".resampled")
+    source = audio
+    digest = source_id(audio)
+    audio = resample_44k(audio, outdir / ".resampled", digest)
     # 解析引擎选择
     if engine_arg == "ensemble":
         chosen = ENG.default_ensemble()
@@ -172,7 +175,7 @@ def process(audio: Path, outdir: Path, engine_arg: str):
 
     doc = {
         "schema": "chords-raw-v1",
-        "song": {"title": orig_stem, "source_file": str(audio),
+        "song": {"title": orig_stem, "source_file": str(source), "source_sha256": digest,
                  "duration_sec": dur,
                  "engine": "+".join(results) if ensemble else primary_name},
         "chords": result,

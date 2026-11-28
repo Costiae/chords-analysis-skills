@@ -1,0 +1,7 @@
+# Optional external transcription engines, verified with Python 3.12 on Apple Silicon.
+torch==2.8.0
+torchaudio==2.8.0
+torchvision==0.23.0
+transformers==5.13.1
+adtof-pytorch @ git+https://github.com/xavriley/ADTOF-pytorch.git@85c192e78f716ea0b111cc8a5ee4a8f6a3a4f8a9
+mt3-infer @ git+https://github.com/openmirlab/mt3-infer.git@2ea7d3ebbce9ea7bb65110a779e59ac357f2d7e4

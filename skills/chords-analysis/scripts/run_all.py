@@ -6,8 +6,8 @@
 
 步骤顺序:
   01_extract      和弦 ensemble(BTC-170 + madmom / madmom 双引擎)
-  01b_structure   结构(段落/拍/BPM/拍号/速度曲线)
-  01c_voices      旋律 + 低音(demucs + pyin)
+  01c_voices      对齐分轨 + 旋律和低音
+  01b_structure   复用分轨分析段落、节拍、拍号和速度
   01d_quality     质量推断(模板;BTC 成功时自动跳过,避免覆盖大词汇结果)
   01e_transcribe  扒谱(Basic Pitch,per-stem)
   02_format       融合为 chords-v1
@@ -20,8 +20,11 @@
   11_player       跟随播放的谱面(HTML + 音频预览)
   10_bundle       汇总入口页(out/index.html)
 """
-import argparse, json, subprocess, sys
+import argparse, json, os, subprocess, sys
 from pathlib import Path
+
+from score_analysis import PRINTED_SCORE_EXTENSIONS, SCORE_EXTENSIONS
+from transcription_score import TRANSCRIPTION_SUFFIX
 
 SCRIPTS = Path(__file__).resolve().parent
 AUDIO_EXT = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aiff", ".aif", ".wma"}
@@ -35,6 +38,16 @@ def find_audio(path: Path):
 
 def py() -> str:
     return sys.executable
+
+
+def use_deploy_cache():
+    root = SCRIPTS.parents[2]
+    if Path(sys.prefix).resolve() == root / ".venv39":
+        cache = root / ".cache"
+        os.environ.setdefault("CHORDS_MODEL_DIR", str(cache / "models"))
+        os.environ.setdefault("TORCH_HOME", str(cache / "torch"))
+        os.environ.setdefault("HF_HOME", str(cache / "huggingface"))
+        os.environ.setdefault("MPLCONFIGDIR", str(cache / "matplotlib"))
 
 
 def preflight():
@@ -68,18 +81,48 @@ def run(label, args):
     return ok
 
 
+def export_transcription(path, args):
+    command = [str(SCRIPTS / "transcription_score.py"), str(path), "--outdir", args.outdir]
+    if args.transcription_mscz:
+        command.append("--mscz")
+    return run("transcription score", command)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("input")
     ap.add_argument("--outdir", default="out")
     ap.add_argument("--skip", default="",
-                    help="逗号分隔,可含 stems/transcribe/quality/map/keys/materials/score/review/player/bundle")
+                    help="逗号分隔,可含 stems/transcribe/transcription-score/quality/map/keys/materials/score/review/player/bundle")
     ap.add_argument("--extended-harmony", action="store_true",
                     help="即使 BTC 生效也跑 01d 的扩展语汇(9/11/13/变化音)")
+    ap.add_argument("--transcription-profile", choices=["standard", "detailed"], default="standard",
+                    help="detailed 增加六源分离的吉他和钢琴候选")
+    ap.add_argument("--transcription-mscz", action="store_true",
+                    help="用已安装的 MuseScore 额外导出分轨扒谱工程 .transcribed.mscz")
+    ap.add_argument("--prepare-band", action="store_true",
+                    help="分析音频后生成五件乐队编配所需的候选证据，并运行详细分轨")
+    ap.add_argument("--score-audio", type=Path, help="用于小节对齐的谱面对应录音")
+    ap.add_argument("--omr-bin", type=Path, help="识别 PDF 或图片谱面的 Audiveris 可执行文件")
     args = ap.parse_args()
     skip = {s.strip() for s in args.skip.split(",") if s.strip()}
 
-    files = find_audio(Path(args.input))
+    use_deploy_cache()
+    source = Path(args.input)
+    if source.is_file() and source.name.endswith(TRANSCRIPTION_SUFFIX):
+        sys.exit(0 if export_transcription(source, args) else 2)
+    if source.is_file() and source.suffix.lower() in SCORE_EXTENSIONS | PRINTED_SCORE_EXTENSIONS:
+        options = [str(SCRIPTS / "score_workbench.py"), str(source), "--outdir", args.outdir]
+        if args.score_audio:
+            options += ["--audio", str(args.score_audio)]
+        if args.omr_bin:
+            options += ["--omr-bin", str(args.omr_bin)]
+        ok = run("score analysis", options)
+        sys.exit(0 if ok else 2)
+    if args.score_audio or args.omr_bin:
+        ap.error("--score-audio and --omr-bin require a score as input")
+
+    files = find_audio(source)
     if not files:
         print("no audio found", file=sys.stderr)
         sys.exit(1)
@@ -92,12 +135,11 @@ def main():
 
         layers["chords"] = run("01_extract (chords)", [
             str(SCRIPTS / "01_extract.py"), str(audio), "--outdir", args.outdir])
-        layers["structure"] = run("01b_structure", [
-            str(SCRIPTS / "01b_structure.py"), str(audio), "--outdir", args.outdir])
-
         if "stems" not in skip:
             layers["voices"] = run("01c_voices (melody+bass)", [
                 str(SCRIPTS / "01c_voices.py"), str(audio), "--outdir", args.outdir])
+        layers["structure"] = run("01b_structure", [
+            str(SCRIPTS / "01b_structure.py"), str(audio), "--outdir", args.outdir])
 
         # BTC 大词汇已生效时,模板质量推断会被 02_format 优先覆盖,跳过更省时
         raw = Path(args.outdir) / f"{stem}.raw.json"
@@ -113,8 +155,15 @@ def main():
                                     q_cmd)
 
         if "transcribe" not in skip:
+            transcription = Path(args.outdir) / f"{stem}{TRANSCRIPTION_SUFFIX}"
+            previous = transcription.stat().st_mtime_ns if transcription.is_file() else None
             layers["transcription"] = run("01e_transcribe (basic-pitch)", [
-                str(SCRIPTS / "01e_transcribe.py"), str(audio), "--outdir", args.outdir])
+                str(SCRIPTS / "01e_transcribe.py"), str(audio), "--outdir", args.outdir,
+                "--profile", "detailed" if args.prepare_band else args.transcription_profile])
+            # A partial run can still write usable notes from successful stems.
+            if ("transcription-score" not in skip and transcription.is_file()
+                    and transcription.stat().st_mtime_ns != previous):
+                layers["transcription_score"] = export_transcription(transcription, args)
 
         fmt_cmd = [str(SCRIPTS / "02_format.py"), str(raw), "--outdir", args.outdir]
         if args.extended_harmony:
@@ -122,6 +171,11 @@ def main():
             if qpath.exists():
                 fmt_cmd += ["--quality", str(qpath)]
         layers["format"] = run("02_format", fmt_cmd)
+        if args.prepare_band and layers["format"]:
+            chords = Path(args.outdir) / f"{stem}.chords.json"
+            layers["band_evidence"] = run("band score evidence", [
+                str(SCRIPTS / "band_score.py"), "prepare", str(chords),
+                "--output", str(chords.with_name(f"{stem}.band-evidence.json"))])
         layers["summary"] = run("03_summarize", [
             str(SCRIPTS / "03_summarize.py"),
             str(Path(args.outdir) / f"{stem}.chords.json")])
@@ -145,6 +199,10 @@ def main():
                 str(SCRIPTS / "08_score.py"),
                 str(Path(args.outdir) / f"{stem}.chords.json"),
                 "--outdir", args.outdir])
+            if layers["score"]:
+                score = Path(args.outdir) / f"{stem}.score.musicxml"
+                layers["score_analysis"] = run("score analysis", [
+                    str(SCRIPTS / "score_workbench.py"), str(score), "--outdir", args.outdir])
         if "review" not in skip:
             layers["review"] = run("09_review (HTML)", [
                 str(SCRIPTS / "09_review.py"),
@@ -154,7 +212,7 @@ def main():
             layers["player"] = run("11_player (audio-following score)", [
                 str(SCRIPTS / "11_player.py"),
                 str(Path(args.outdir) / f"{stem}.chords.json"),
-                "--outdir", args.outdir])
+                "--outdir", args.outdir, "--audio", str(audio)])
 
         summary.append((audio.name, engine, layers))
 

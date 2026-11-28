@@ -116,8 +116,10 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
             # 下拍已知:小节号 = 下拍索引,拍内位置按 beats 推
             i = bisect.bisect_right(downbeats, c["start"] + 1e-6) - 1
             if i >= 0:
-                j = bisect.bisect_right(beats or downbeats, c["start"] + 1e-6) - 1
-                beat = max(1, j - i + 1)
+                grid = beats or downbeats
+                first = bisect.bisect_left(grid, downbeats[i] - 1e-6)
+                j = bisect.bisect_right(grid, c["start"] + 1e-6) - 1
+                beat = max(1, j - first + 1)
                 bar = i + 1
         elif beats:
             i = bisect.bisect_right(beats, c["start"]) - 1
@@ -398,12 +400,15 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
         }
     if transcription_file and transcription_file.exists():
         tr = json.loads(transcription_file.read_text(encoding="utf-8-sig"))
-        result["transcription"] = {
-            "engine": tr.get("engine"),
-            "notes_total": len(tr.get("notes") or []),
-            "stems": {k: v.get("notes") for k, v in (tr.get("stems") or {}).items()},
-            "midi": tr.get("midi"),
-        }
+        digests = {value for value in (song.get("source_sha256"), tr.get("source_sha256")) if value}
+        if len(digests) < 2:
+            result["transcription"] = {
+                "engine": tr.get("engine"),
+                "status": tr.get("status"),
+                "notes_total": len(tr.get("notes") or []),
+                "stems": {k: v.get("notes") for k, v in (tr.get("stems") or {}).items()},
+                "midi": tr.get("midi"),
+            }
     outdir.mkdir(parents=True, exist_ok=True)
     stem = path.stem.removesuffix(".raw")
     dest = outdir / f"{stem}.chords.json"

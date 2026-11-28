@@ -327,6 +327,12 @@ def main():
     name = src.name.replace(".chords.json", "")
 
     drums_path = Path(args.drums) if args.drums else None
+    if drums_path is None and voices.get("separation"):
+        from separation import read_separation
+
+        separation = read_separation(vp.parent / voices["separation"])
+        if separation:
+            drums_path = separation[1]["drums"]
     if drums_path is None:
         for cand in (outdir / ".stems" / f"{name}.44k" / "drums.wav",
                      outdir / ".stems" / name / "drums.wav"):

@@ -23,6 +23,9 @@ mir_eval==0.8.2
 
 # transcription (扒谱)
 basic-pitch==0.4.0
+# Core ML cannot compile inside some macOS agent sandboxes. This ONNX
+# Runtime release has a macOS wheel for the pinned Python 3.9 runtime.
+onnxruntime==1.19.2; sys_platform == "darwin"
 
 # score export (MusicXML + tempo-mapped MIDI). 9.x requires Python >= 3.10,
 # so on the Python 3.9 runtime the last usable release is 8.3.0.

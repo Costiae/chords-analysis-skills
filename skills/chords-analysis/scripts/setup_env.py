@@ -6,7 +6,7 @@ madmom 0.16.1 has no wheels and only supports Python <= 3.9
 (pkg_resources). So the analysis interpreter must be Python 3.9, whatever the
 host's default Python is.
 
-Strategy, in order of preference (all verified on Windows):
+Strategy, in order of preference:
   1. If the current Python is 3.9 -> create `.venv` in the skill directory.
   2. Else if `uv` is available -> `uv python install 3.9` + `uv venv --python 3.9`
      (no admin rights, no conda required, self-contained).
@@ -27,11 +27,9 @@ SKILL_DIR = Path(__file__).resolve().parent.parent
 VENV_DIR = SKILL_DIR / ".venv"
 
 BUILD_DEPS = ["setuptools<81", "wheel", "cython", "numpy<1.24"]
-RUNTIME = ["librosa", "transformers<5", "huggingface_hub", "mir_eval"]
-OPTIONAL = ["basic-pitch", "all-in-one-infer @ git+https://github.com/openmirlab/all-in-one-infer.git"]
 
 
-def run(cmd, **kw):
+def run(*cmd, **kw):
     print(">", " ".join(str(c) for c in cmd), flush=True)
     return subprocess.run([str(c) for c in cmd], **kw)
 
@@ -40,39 +38,33 @@ def pip(py, *pkgs, **kw):
     return run(py, "-m", "pip", "install", *pkgs, **kw)
 
 
-def install_all(py: Path) -> Path:
-    run(py, "-m", "pip", "install", "--upgrade", "pip")
-    pip(py, *BUILD_DEPS)
+def install_all(py: Path):
+    pip(py, *BUILD_DEPS, check=True)
     # madmom cannot declare its build deps, and build isolation hides them
-    r = pip(py, "--no-build-isolation", "madmom")
-    if r.returncode != 0:
-        print("[WARN] madmom build failed — chord ensemble will run BTC-only")
-    pip(py, *RUNTIME)
-    for pkg in OPTIONAL:
-        r = pip(py, pkg)
-        if r.returncode != 0:
-            print(f"[WARN] optional package failed: {pkg} "
-                  f"(its layer will degrade, everything else still works)")
-    return py
+    pip(py, "--no-build-isolation", "madmom==0.16.1", check=True)
+    pip(py, "-r", SKILL_DIR / "requirements.txt", check=True)
 
 
-def venv_py(base: Path, dest: Path) -> Path:
+def venv_py(dest: Path) -> Path:
     return dest / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
 
 
 def setup_local_venv() -> Path:
-    if not VENV_DIR.exists():
-        run(sys.executable, "-m", "venv", VENV_DIR)
-    return install_all(venv_py(sys.executable, VENV_DIR))
+    py = venv_py(VENV_DIR)
+    if not py.exists():
+        run(sys.executable, "-m", "venv", VENV_DIR, check=True)
+    return py
 
 
 def setup_uv(target: Path) -> Path:
     uv = shutil.which("uv")
     if not uv:
         raise RuntimeError("uv not found")
-    run(uv, "python", "install", "3.9")
-    run(uv, "venv", "--python", "3.9", "--seed", target)
-    return install_all(venv_py(uv, target))
+    py = venv_py(target)
+    if not py.exists():
+        run(uv, "python", "install", "--no-bin", "3.9", check=True)
+        run(uv, "venv", "--managed-python", "--python", "3.9", "--seed", target, check=True)
+    return py
 
 
 def setup_conda(name="chords39") -> Path:
@@ -82,10 +74,10 @@ def setup_conda(name="chords39") -> Path:
     envs = Path(os.environ.get("CONDA_PREFIX", Path.home() / "miniconda3")).parent / "envs"
     py = envs / name / ("python.exe" if sys.platform == "win32" else "bin/python")
     if not py.exists():
-        run(conda, "create", "-n", name, "python=3.9", "-y")
+        run(conda, "create", "-n", name, "python=3.9", "-y", check=True)
     if not py.exists():
         raise RuntimeError(f"cannot locate python for conda env '{name}'")
-    return install_all(py)
+    return py
 
 
 def main():
@@ -94,8 +86,13 @@ def main():
                     help="venv path for the uv route (default: <cwd>/.venv39)")
     args = ap.parse_args()
 
+    if sys.platform == "darwin":
+        if os.uname().machine != "arm64":
+            ap.error("macOS deployment needs arm64 Python and PyTorch. Use a native Python on Apple Silicon.")
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            ap.error("Install FFmpeg and put it on PATH: brew install ffmpeg")
+
     print(f"host python: {sys.version.split()[0]}")
-    py = None
     if sys.version_info[:2] == (3, 9):
         print("host python is 3.9 -> local venv route")
         py = setup_local_venv()
@@ -117,10 +114,14 @@ def main():
                 print("  - Miniconda, then:   conda create -n chords39 python=3.9 -y")
                 sys.exit(2)
 
-    r = run(py, "-W", "ignore", "-c",
-            "import madmom, librosa; print('OK: madmom', madmom.__version__)")
-    if r.returncode != 0:
-        print("[WARN] import check failed — see troubleshooting in SKILL.md")
+    try:
+        install_all(py)
+        run(py, "-W", "ignore", "-c",
+            "import madmom, librosa, allin1_infer, demucs_infer, music21; "
+            "from basic_pitch.inference import Model; print('analysis dependencies OK')",
+            check=True)
+    except subprocess.CalledProcessError as e:
+        ap.exit(e.returncode, "Environment setup failed. See the dependency error above.\n")
     print("\nUse this interpreter (with -W ignore) for all scripts:")
     print(py)
 

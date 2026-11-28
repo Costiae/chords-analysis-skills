@@ -1,5 +1,6 @@
 .venv/
 .venv39/
+.cache/
 __pycache__/
 out/
 audio/

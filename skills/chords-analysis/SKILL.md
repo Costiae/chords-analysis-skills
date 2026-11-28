@@ -1,6 +1,6 @@
 ---
-name: Chords Analysis
-description: Audio harmony analysis workflow — extract chords from mp3/wav/flac/m4a into structured JSON, then analyze key, progressions, sections, and modulations, or answer free-form questions. Use when the user wants chord/chord-progression/harmony analysis of a song, or mentions "analyze this song's chords/harmony".
+name: chords-analysis
+description: Analyze harmony, key, progressions, sections, and modulations from recordings. Use for music analysis from audio or an existing score, score digitization into note events, or arranging audio into an editable five-piece band score.
 license: MIT
 ---
 
@@ -8,6 +8,29 @@ license: MIT
 
 A complete pipeline: audio → chord recognition → formatted JSON → LLM analysis / report / Q&A.
 The standard data format is documented in `references/schema.md`.
+
+- For a MusicXML, MIDI, MuseScore, or compact band events file, give that
+  file to `scripts/run_all.py`. Read the resulting `*.score-analysis.json` for
+  individual notes, parts, and exact times in quarter-note units.
+- Read `*.composition.json` for classical, jazz, and modern harmony observations,
+  voice motion, recurring motives, and texture. Use `scripts/score_workbench.py`
+  with `--audio` and `--serve` for measure-level listening and pitch corrections.
+  Cadences, guide-tone resolutions, and voicing labels are hypotheses to check
+  against the score and performance. Cite their measure and supporting notes.
+- To compare transcription quality, use `scripts/transcription_eval.py` with
+  independent note annotations and matching clips. Keep real-recording metrics
+  tied to their instrument, coverage, and onset tolerance.
+- For an editable draft of transcribed parts, open `*.transcribed.musicxml`
+  from the audio run. Add `--transcription-mscz` for a MuseScore project.
+  For existing results, run `scripts/transcription_score.py <name>.transcription.json`
+  with optional `--mscz`. The draft quantizes pitched notes and keeps overlapping
+  durations. Check track attribution and rhythm against the recording.
+- For a five-piece band arrangement, add `--prepare-band` to the audio run to
+  collect the candidate evidence, then follow the bundled [Audio to Band Score
+  workflow](vendor/audio-to-band-score/SKILL.md). `scripts/band_score.py` exposes
+  the bundled separation, event compilation, playability and evidence audits,
+  repair, and MuseScore export commands. Keep checked musical observations
+  alongside the editable event file.
 
 ## Directory conventions
 
@@ -22,10 +45,16 @@ The standard data format is documented in `references/schema.md`.
 
 ## First-time environment setup
 
-Run from this skill's base directory:
+On Apple Silicon, use a native arm64 terminal and install `uv` and FFmpeg
+(`brew install uv ffmpeg`). If madmom fails to compile, install the Xcode
+Command Line Tools with `xcode-select --install` and retry. If you have the full
+repository, prefer `bash deploy.sh` from its root and use `.venv39/bin/python`.
+The pinned PyTorch dependency on macOS requires Apple Silicon.
+
+For a standalone skill, run from its base directory (`python` on Windows):
 
 ```
-python scripts/setup_env.py
+python3 scripts/setup_env.py
 ```
 
 The script probes your host and picks the first route that works:
@@ -58,7 +87,7 @@ If setup fails, report the error to the user; do not silently switch engines.
 
 ## Workflow steps
 
-0. **One-shot alternative**: `python run_all.py audio/<file> --outdir out` runs every
+0. **One-shot alternative**: `<PY> -W ignore <skill-dir>/scripts/run_all.py audio/<file> --outdir out` runs every
    step below in order and prints a per-layer OK/SKIP summary. Use it unless a
    step needs manual attention.
 1. **Locate input**: find the audio the user refers to (default scan `audio/` for
@@ -77,7 +106,8 @@ If setup fails, report the error to the user; do not silently switch engines.
    ```
    <PY> -W ignore <skill-dir>/scripts/01b_structure.py audio/<file> --outdir out
    ```
-   Uses all-in-one-infer (functional segments: intro/verse/chorus/bridge/outro +
+   Run 2c first to share its aligned stereo stems. Uses all-in-one-infer
+   (functional segments: intro/verse/chorus/bridge/outro +
    beats + downbeats + BPM + meter). If unavailable, falls back to madmom beat
    tracking (no segment labels — then say so instead of guessing). Weights are
    fetched from HuggingFace; on blocked networks use `HF_ENDPOINT=https://hf-mirror.com`
@@ -87,7 +117,8 @@ If setup fails, report the error to the user; do not silently switch engines.
    <PY> -W ignore <skill-dir>/scripts/01c_voices.py audio/<file> --outdir out \
        [--bass-method auto|basic-pitch|pyin]
    ```
-   Runs demucs once (cached in `<outdir>/.stems/`), then:
+   Runs Demucs on stereo audio and caches the result by source hash and model
+   in `<outdir>/.stems/`, then:
    - **melody**: pyin pitch tracking on the vocals stem → notes, pitch-class
      profile, phrase endings, key candidates. Primary key evidence.
    - **bass**: `scripts/bass.py`, which is event-based (Basic Pitch), **not**
@@ -131,11 +162,13 @@ If setup fails, report the error to the user; do not silently switch engines.
    ```
    <PY> -W ignore <skill-dir>/scripts/01e_transcribe.py audio/<file> --outdir out
    ```
-   Basic Pitch per demucs stem (vocals/bass/other), monophonic filtering on
-   vocals/bass, per-stem MIDI + combined MIDI + note JSON. Skips cleanly when
-   basic-pitch is not installed. If `<name>.voices.json` already exists, the
-   bass stem is **reused** from it rather than re-inferred, so the MIDI and the
-   inversion analysis share one note list (GM program 33 = electric bass).
+   Add `--profile detailed` (or `run_all.py --transcription-profile detailed`)
+   for six-source guitar and piano candidates. The four-source stems remain
+   available for comparison. Compare suspect phrases against the mix and
+   separated audio, and report leakage or missing notes as unresolved evidence.
+   `candidates` stores estimated notes before filtering. `notes` is the event
+   list used to build per-stem and combined MIDI. Matching bass observations
+   from 2c are reused at default thresholds. Treat both profiles as review drafts.
 
 ## Model fetching (shared, mirror-aware)
 
@@ -321,10 +354,12 @@ All remote weights go through `scripts/models.py` + `models/manifest.json`:
   and has its own material. A full-length verse that happens to end on V is a
   verse; say so.
 - **Do not claim transcription accuracy the pipeline cannot support.** The
-  score is a review artifact: melody is single-voice and octave-corrected, the
-  harmony staff is generated from chord symbols, drums and piano voicings are not
-  transcribed. Say what the artifact is (lead sheet / review score), and point at
-  `<name>.review.html` and the corrected notes in it.
+  lead sheet and three-part review score contain an octave-corrected melody and
+  bass. The three-part score adds harmony generated from chord symbols.
+  The editable transcription draft contains pitched stem candidates. Piano and
+  guitar attribution and voicings need verification against the recording.
+  The draft omits drum notation and pitch bends. For the melody corrections,
+  point at `<name>.review.html`.
 - **Progressions**: prefer `04_map.py` output (`<name>.map.md`) — it already has
   the bar grid, Roman numerals and mined repeated n-grams. Do not re-derive the
   map by hand from raw chords.
@@ -350,7 +385,7 @@ All remote weights go through `scripts/models.py` + `models/manifest.json`:
   - setuptools ≥ 81: `pkg_resources` removed → pin `setuptools<81`
   - default pip build isolation hides Cython → install madmom with
     `--no-build-isolation`, after `cython` and `numpy<1.24` are present
-  - Python 3.13+: numpy<1.24 has no wheels at all — conda route is mandatory
+  - A newer host Python can bootstrap the isolated Python 3.9 runtime with `uv`.
 - Audio decode failure: check ffmpeg is on PATH (librosa needs it for mp3/m4a;
   flac/wav decode natively).
 - Obviously wrong results (all `N` or a single chord): warn the user that this engine

@@ -313,8 +313,9 @@
 | `<name>.struct.json` | structure model raw output (segments/beats/BPM/meter/tempo curve) |
 | `<name>.voices.json` | melody notes + pitch-class profile + phrase endings + bass notes |
 | `<name>.quality.json` | offline quality refinement (template; skipped when BTC is active) |
-| `<name>.transcription.json` | Basic Pitch note events per stem |
+| `<name>.transcription.json` | `transcription-v1` note candidates and MIDI events per stem |
 | `<name>.midi`, `<name>.<stem>.midi` | transcription MIDI (combined + per stem) |
+| `<name>.transcribed.musicxml` / `.transcribed.mscz` | editable pitched-transcription draft / optional native MuseScore project |
 | `<name>.lab` | MIREX .lab time tags (Sonic Visualiser, mir_eval) |
 | `<name>.map.md` | **harmonic map**: bar grid + Roman numerals + section progressions + n-grams |
 | `<name>.localkeys.md` | **section-key audit**: coverage gaps (where the section key fails) + tonicization events with direction |
@@ -328,6 +329,41 @@
 | `<name>.chords.eval.json` | evaluation scores vs a reference annotation (05_eval.py) |
 | `out/eval/<dataset>.<tag>.eval.json` | **external dataset evaluation** (12_eval_set.py; POP909 adapter) |
 | `<name>.analysis.md` | LLM analysis report |
+
+`transcription-v1` retains `engine`, `stems`, `notes`, and `midi`. `profile` selects
+the standard four-source analysis or the detailed profile with guitar and piano
+candidates. `status` is `review-draft` or `mix-only-draft`. `separations` maps model
+names to `separation-v1` manifests relative to the output directory. A manifest
+identifies the source by SHA-256 and gives every stem the same start, sample rate,
+channel count, and frame count. `candidates` stores pre-filter Basic Pitch events.
+`notes` contains the processed events exported to MIDI. Both use seconds relative
+to the original recording and optional `pitch_bends` in thirds of a semitone.
+`stems.<name>.note_source` is `voices` for reused bass events or `basic-pitch` for a fresh
+inference. Track and separation failures are recorded in the same report.
+
+## score-analysis-v1（`<name>.score-analysis.json`）
+
+- `source` 记录谱面文件路径及 SHA-256。`format` 标明事件谱、MIDI、MusicXML 或 MuseScore。
+- `parts[].events` 以 `measure` 和 `start_q` 定位。`offset_q` 为小节内位置，`duration_q`
+  为时长。带 `_q` 的值是四分音符单位的有理数字符串，例如 `"1/3"`。
+- `midi` 为可用于音级分析的实音。`heads[].written_midi` 记录谱面记写音高。
+  鼓件通过 `drum_midi` 或音头上的同名字段保存。
+  谱面可提供 TAB 弦品、延音类型、连音组、装饰音和拼写。紧凑事件谱保留原始奏法字段。
+- `measures` 和 `markers` 记录可用的拍号、速度、调号及谱面文字。`parts[].summary`
+  提供音域、音级计数、休止和每小节事件数。需要用真实秒数对齐录音时应再结合音频拍点。
+
+## 谱面复核与作曲分析
+
+- `<name>.alignment.json` (`score-alignment-v1`) 记录每次演奏小节的 `measure`、
+  `occurrence`、原谱四分音符位置 `score_start_q`、演奏位置 `start_q` 与录音秒数。
+  `beat_anchors` 按拍号给出拍位映射。锚点 `q` 一律使用演奏顺序，含反复的版本中同一谱面
+  小节可以对应多个 `start_q`。路径相似度是声学特征统计。
+- `<name>.composition.json` (`composition-analysis-v1`) 的 `harmony_windows` 保留和声来源、
+  发声音高及对应的 `(part, event)`。古典、爵士和现代分析共用这些位置。候选标签应由
+  谱面与录音证据交叉核对。`voice_motion`、`pairwise_voice_leading`、`motives` 和 `texture`
+  记录旋律、织体及声部证据。
+- `score-edits-v1` 使用原始谱面 `source_sha256`，以 `(part, event)` 保存修订后的 `midi`。
+  复核页支持同一事件中音高的改动。保存修订 JSON 后可从原始谱面重放。
 
 ## LLM 分析约定
 

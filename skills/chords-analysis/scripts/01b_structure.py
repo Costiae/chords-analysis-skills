@@ -24,6 +24,9 @@
 """
 import argparse, json, sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from separation import cached_separation, source_id
 
 AUDIO_EXT = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aiff", ".aif", ".wma"}
 
@@ -48,9 +51,15 @@ def tempo_curve(beats, window=8, hop=4):
     return curve
 
 
-def run_allin1(audio: Path):
+def run_allin1(audio: Path, stems=None):
     import allin1_infer as allin1
-    r = allin1.analyze(str(audio), keep_byproducts=False)
+    if stems:
+        with TemporaryDirectory() as work:
+            r = allin1.analyze(stems_input={k: v.resolve() for k, v in stems.items()},
+                               demix_dir=Path(work) / "demix", spec_dir=Path(work) / "spec",
+                               keep_byproducts=False, multiprocess=False)
+    else:
+        r = allin1.analyze(str(audio), keep_byproducts=False)
     beat_positions = list(getattr(r, "beat_positions", None) or [])
     meter = max(beat_positions) if beat_positions else None
     beats = [round(float(b), 3) for b in (r.beats or [])]
@@ -93,7 +102,8 @@ def resample_44k(audio: Path, tmpdir: Path) -> Path:
     y, sr = librosa.load(str(audio), sr=None, mono=True)
     if abs(sr - 44100) < 1:
         return audio
-    dest = tmpdir / f"{audio.stem}.44k.wav"
+    tmpdir.mkdir(parents=True, exist_ok=True)
+    dest = tmpdir / f"{audio.stem}.{source_id(audio)[:16]}.44k.wav"
     if not dest.exists():
         y44 = librosa.resample(y, orig_sr=sr, target_sr=44100)
         sf.write(str(dest), y44, 44100)
@@ -103,20 +113,23 @@ def resample_44k(audio: Path, tmpdir: Path) -> Path:
 
 def process(audio: Path, outdir: Path) -> bool:
     orig_stem = audio.stem
-    tmpdir = outdir / ".resampled"
-    tmpdir.mkdir(parents=True, exist_ok=True)
-    audio = resample_44k(audio, tmpdir)
+    digest = source_id(audio)
     try:
+        cached = cached_separation(audio, outdir, digest=digest)
         print(f"[{orig_stem}] structure: all-in-one-infer ...", flush=True)
-        doc = run_allin1(audio)
+        doc = run_allin1(audio, cached[1]) if cached else run_allin1(
+            resample_44k(audio, outdir / ".resampled"))
+        if cached:
+            doc["separation"] = cached[2].relative_to(outdir).as_posix()
     except Exception as e:
         print(f"[{orig_stem}] allin1 failed ({type(e).__name__}: {e}), "
               f"falling back to madmom beats", file=sys.stderr, flush=True)
         try:
-            doc = run_madmom_beats(audio)
+            doc = run_madmom_beats(resample_44k(audio, outdir / ".resampled"))
         except Exception as e2:
             print(f"[{orig_stem}] structure FAILED entirely: {e2}", file=sys.stderr)
             return False
+    doc["source_sha256"] = digest
     dest = outdir / f"{orig_stem}.struct.json"
     dest.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
     segs = doc["segments"]

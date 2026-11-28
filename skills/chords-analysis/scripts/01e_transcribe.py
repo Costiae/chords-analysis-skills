@@ -6,7 +6,8 @@
 比一次转写整曲可靠得多,而且天然分声部(可直接当多声部扒谱的骨架)。
 
 用法:
-  python 01e_transcribe.py <audio> [--outdir out] [--stems vocals,bass,other]
+  python 01e_transcribe.py <audio> [--outdir out] [--profile standard|detailed]
+                            [--stems vocals,bass,other,guitar,piano,mix]
                             [--onset-threshold 0.5] [--frame-threshold 0.3] [--min-note-ms 60]
 
 依赖: basic-pitch(缺失时整个步骤跳过,不影响其它层)
@@ -15,10 +16,14 @@
      并保证 MIDI 与转位分析用的是同一份音符。
 输出: out/<name>.midi(合并 MIDI)、out/<name>.transcription.json(音符事件)
 """
-import argparse, json, sys
+import argparse, json, math, sys
+from collections import defaultdict
 from pathlib import Path
 
+from separation import cached_separation, separate_stems, source_id
+
 AUDIO_EXT = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aiff", ".aif", ".wma"}
+PROGRAMS = {"vocals": 53, "bass": 33, "other": 4, "guitar": 27, "piano": 0, "mix": 4}
 
 
 def find_audio(path: Path):
@@ -27,72 +32,65 @@ def find_audio(path: Path):
     return sorted(p for p in path.rglob("*") if p.suffix.lower() in AUDIO_EXT)
 
 
-def stems_for(audio: Path, outdir: Path) -> dict:
-    """复用 01c_voices.py 的 demucs 缓存;缺失则用原音频(单轨退化)。
-
-    01c 里 demucs 跑在重采样后的文件上,缓存目录名可能是 `<stem>` 或 `<stem>.44k`。"""
-    names = ["vocals", "bass", "drums", "other"]
-    candidates = [audio.stem, f"{audio.stem}.44k"]
-    for c in candidates:
-        d = outdir / ".stems" / c
-        if all((d / f"{n}.wav").exists() for n in names):
-            return {n: d / f"{n}.wav" for n in names}
-    return {"mix": audio}
-
-
-def monophonize(notes, min_gap=0.02):
-    """把重叠的音符压成单声部:重叠时保留 velocity 最高者(适用于人声/贝斯轨)。"""
-    if not notes:
-        return notes
-    notes = sorted(notes, key=lambda n: (n["start"], -n["velocity"]))
-    out = [notes[0]]
-    for n in notes[1:]:
-        prev = out[-1]
-        if n["start"] < prev["end"] - min_gap:
-            # 重叠:保留更强的,并把边界对齐
-            if n["velocity"] > prev["velocity"]:
-                prev["end"] = max(prev["end"], n["start"])
-                out[-1] = n
-                n["start"] = prev.get("start", n["start"])
+def filter_events(events, duration=None, monophonic=False):
+    """Keep recorded onsets. Trim earlier overlaps and preserve same-pitch retriggers."""
+    lanes = defaultdict(list)
+    for note in sorted(events, key=lambda n: (n["start"], -n["velocity"])):
+        event = dict(note)
+        if event["start"] < 0:
+            event["start"] = 0.0
+            event.pop("pitch_bends", None)
+        if duration is not None and event["end"] > duration:
+            event["end"] = duration
+            event.pop("pitch_bends", None)
+        if event["end"] <= event["start"]:
+            continue
+        lane = lanes[None if monophonic else event["midi"]]
+        if lane and event["start"] < lane[-1]["end"]:
+            prev = lane[-1]
+            if event["start"] - prev["start"] < 0.02:
+                if event["velocity"] <= prev["velocity"]:
+                    continue
+                lane.pop()
             else:
-                prev["end"] = min(prev["end"], max(n["start"], prev["start"] + 0.01))
-        else:
-            out.append(n)
-    return [n for n in out if n["end"] - n["start"] >= 0.03]
+                prev["end"] = event["start"]
+                prev.pop("pitch_bends", None)
+        lane.append(event)
+    return sorted((n for lane in lanes.values() for n in lane), key=lambda n: n["start"])
 
 
 def transcribe(path: Path, onset_thr=0.5, frame_thr=0.3, min_note_ms=60):
-    from basic_pitch.inference import predict, Model
-    from basic_pitch import ICASSP_2022_MODEL_PATH
+    from basic_pitch.inference import predict
+    from bass import basic_pitch_model
 
-    model = Model(ICASSP_2022_MODEL_PATH)
-    model_output, midi_data, note_events = predict(
-        str(path), model, onset_threshold=onset_thr,
+    _, _, note_events = predict(
+        str(path), basic_pitch_model(), onset_threshold=onset_thr,
         frame_threshold=frame_thr, minimum_note_length=min_note_ms)
     notes = []
-    for ev in note_events:
-        start, end, pitch, amplitude, pitch_bend = ev
-        notes.append({"start": round(float(start), 3), "end": round(float(end), 3),
-                      "midi": int(pitch), "velocity": round(float(amplitude), 3)})
-    return notes, midi_data
+    for start, end, pitch, amplitude, bends in note_events:
+        if not all(math.isfinite(x) for x in (start, end, pitch, amplitude)):
+            continue
+        if max(0, start) < end and 0 <= pitch <= 127:
+            event = {"start": float(start), "end": float(end), "midi": int(pitch),
+                     "velocity": min(1.0, max(1 / 127, float(amplitude)))}
+            if bends is not None and len(bends):
+                event["pitch_bends"] = [int(b) for b in bends]
+            notes.append(event)
+    return notes
 
 
-def midi_from_notes(notes, program=33, name="bass"):
-    """音符事件 -> pretty_midi(GM 33 = Electric Bass finger)。"""
-    import pretty_midi
-    pm = pretty_midi.PrettyMIDI()
-    inst = pretty_midi.Instrument(program=program, name=name)
-    for n in notes:
-        vel = float(n.get("velocity") or 0.8)
-        inst.notes.append(pretty_midi.Note(
-            velocity=max(1, min(127, int(round(max(0.05, min(1.0, vel)) * 127)))),
-            pitch=int(n["midi"]),
-            start=float(n["start"]), end=float(n["end"])))
-    pm.instruments.append(inst)
-    return pm
+def midi_from_notes(notes, name):
+    from basic_pitch.note_creation import note_events_to_midi
+
+    midi = note_events_to_midi([(n["start"], n["end"], n["midi"], n["velocity"],
+                                n.get("pitch_bends")) for n in notes])
+    for instrument in midi.instruments:
+        instrument.name = name
+        instrument.program = PROGRAMS[name]
+    return midi
 
 
-def voices_bass_notes(outdir: Path, audio: Path):
+def voices_bass_notes(outdir: Path, audio: Path, digest, stem):
     """读取 01c 的 voices.json 里的低音音符(不存在则返回 [])。"""
     p = outdir / f"{audio.stem}.voices.json"
     if not p.exists():
@@ -101,11 +99,13 @@ def voices_bass_notes(outdir: Path, audio: Path):
         doc = json.loads(p.read_text(encoding="utf-8"))
     except Exception:
         return []
+    if doc.get("source_sha256") != digest or doc.get("stem_take") != stem.parent.name:
+        return []
     return ((doc.get("bass") or {}).get("notes") or [])
 
 
 def process(audio: Path, outdir: Path, stems_wanted, onset_thr, frame_thr, min_note_ms,
-            mono_stems=("vocals", "bass")):
+            profile="standard"):
     try:
         import basic_pitch  # noqa: F401
     except Exception as e:
@@ -113,84 +113,116 @@ def process(audio: Path, outdir: Path, stems_wanted, onset_thr, frame_thr, min_n
               f"skipping transcription layer", file=sys.stderr)
         return False
 
-    stems = stems_for(audio, outdir)
-    wanted = [s for s in stems_wanted if s in stems] or list(stems)
-    reuse_bass = voices_bass_notes(outdir, audio)
-    all_notes, merged_midi = [], None
+    import pretty_midi
+
+    digest = source_id(audio)
+    base = cached_separation(audio, outdir, digest=digest)
+    stems = {"mix": audio}
+    manifests, models = {}, {}
+    duration = None
+    errors = []
+    if base:
+        info, stems, manifest = base
+        duration = info["frames"] / info["sample_rate"]
+        manifests["htdemucs"] = manifest.relative_to(outdir).as_posix()
+        models.update({s: "htdemucs" for s in stems})
+    if profile == "detailed":
+        try:
+            info, details, manifest = separate_stems(audio, outdir, "htdemucs_6s")
+            if info["source_sha256"] != digest or (base and info["frames"] != base[0]["frames"]):
+                raise ValueError("Six-source separation does not match the source timeline")
+            duration = info["frames"] / info["sample_rate"]
+            manifests["htdemucs_6s"] = manifest.relative_to(outdir).as_posix()
+            if base:
+                for name in ("other", "guitar", "piano"):
+                    stems[name] = details[name]
+                    models[name] = "htdemucs_6s"
+            else:
+                stems = details
+                models = {s: "htdemucs_6s" for s in stems}
+        except Exception as e:
+            errors.append(f"Six-source separation failed: {type(e).__name__}: {e}")
+            print(f"[{audio.name}] {errors[-1]}", file=sys.stderr)
+    wanted = stems_wanted or [s for s in PROGRAMS if s in stems]
+    if list(stems) == ["mix"]:
+        wanted = ["mix"]
+        print(f"[{audio.name}] no aligned stems, transcribing the mix", file=sys.stderr)
+    if "mix" in wanted:
+        stems["mix"] = audio
+    all_notes, candidates = [], []
+    merged_midi = pretty_midi.PrettyMIDI()
     per_stem = {}
     outdir.mkdir(parents=True, exist_ok=True)
 
     for stem in wanted:
         try:
-            if stem == "bass" and reuse_bass:
+            reuse_bass = (voices_bass_notes(outdir, audio, digest, stems[stem])
+                          if stem == "bass" and (onset_thr, frame_thr, min_note_ms) == (0.5, 0.3, 60)
+                          else [])
+            if reuse_bass:
                 print(f"[{audio.name}] bass: reusing voices.json "
                       f"({len(reuse_bass)} notes) ...", flush=True)
                 notes = [{"start": float(n["start"]), "end": float(n["end"]),
                           "midi": int(n["midi"]),
                           "velocity": round(float(n.get("amp") or 0.8), 3)}
                          for n in reuse_bass]
-                midi = midi_from_notes(notes, program=33)
-                raw_count = len(notes)
+                events = notes
             else:
                 print(f"[{audio.name}] transcribing {stem} ...", flush=True)
-                notes, midi = transcribe(stems[stem], onset_thr, frame_thr, min_note_ms)
-                raw_count = len(notes)
-                if stem in mono_stems:
-                    notes = monophonize(notes)
-            for n in notes:
-                n["stem"] = stem
-            per_stem[stem] = {"notes": len(notes), "raw_notes": raw_count}
-            all_notes.extend(notes)
-            if midi is not None:
+                events = transcribe(stems[stem], onset_thr, frame_thr, min_note_ms)
+                candidates.extend(dict(n, stem=stem) for n in events)
+            notes = filter_events(events, duration, monophonic=stem in ("vocals", "bass"))
+            per_stem[stem] = {"notes": len(notes), "raw_notes": len(events),
+                              "model": models.get(stem),
+                              "note_source": "voices" if reuse_bass else "basic-pitch"}
+            if notes:
+                midi = midi_from_notes(notes, stem)
                 midi_dest = outdir / f"{audio.stem}.{stem}.midi"
-                try:
-                    midi.write(str(midi_dest))
-                    per_stem[stem]["midi"] = str(midi_dest)
-                except Exception:
-                    pass
-            if merged_midi is None:
-                merged_midi = midi
-            elif midi is not None:
-                try:
-                    for inst in midi.instruments:
-                        merged_midi.instruments.append(inst)
-                except Exception:
-                    pass
+                midi.write(str(midi_dest))
+                per_stem[stem]["midi"] = str(midi_dest)
+                merged_midi.instruments.extend(midi.instruments)
+            all_notes.extend(dict(n, stem=stem) for n in notes)
         except Exception as e:
             print(f"[{audio.name}] {stem} failed: {type(e).__name__}: {e}", file=sys.stderr)
             per_stem[stem] = {"error": f"{type(e).__name__}: {e}"}
 
-    if not all_notes:
-        return False
-
-    outdir.mkdir(parents=True, exist_ok=True)
     midi_dest = outdir / f"{audio.stem}.midi"
-    if merged_midi is not None:
+    midi_path = None
+    if merged_midi.instruments:
         try:
             merged_midi.write(str(midi_dest))
+            midi_path = str(midi_dest)
         except Exception as e:
             print(f"  midi write failed: {e}", file=sys.stderr)
+            errors.append(f"Could not write merged MIDI: {e}")
 
     doc = {
         "schema": "transcription-v1",
         "engine": "basic-pitch",
+        "profile": profile,
+        "status": "mix-only-draft" if wanted == ["mix"] else "review-draft",
+        "source_sha256": digest,
+        "separations": manifests,
+        "errors": errors,
         "stems": per_stem,
         "notes": sorted(all_notes, key=lambda n: n["start"]),
-        "midi": str(midi_dest) if midi_dest.exists() else None,
+        "candidates": sorted(candidates, key=lambda n: n["start"]),
+        "midi": midi_path,
     }
     dest = outdir / f"{audio.stem}.transcription.json"
     dest.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"[{audio.name}] transcription: {len(all_notes)} notes "
           f"({', '.join(k + '=' + str(v.get('notes', 'x')) for k, v in per_stem.items())})"
           f" -> {dest}", flush=True)
-    return True
+    return bool(all_notes) and not errors and not any("error" in s for s in per_stem.values())
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("input")
     ap.add_argument("--outdir", default="out")
-    ap.add_argument("--stems", default="vocals,bass,other")
+    ap.add_argument("--stems", help="逗号分隔，可选 vocals,bass,other,guitar,piano,mix")
+    ap.add_argument("--profile", choices=["standard", "detailed"], default="standard")
     ap.add_argument("--onset-threshold", type=float, default=0.5)
     ap.add_argument("--frame-threshold", type=float, default=0.3)
     ap.add_argument("--min-note-ms", type=int, default=60)
@@ -201,9 +233,11 @@ def main():
         print(f"no audio files under {src}", file=sys.stderr)
         sys.exit(1)
     outdir = Path(args.outdir)
-    stems = [s.strip() for s in args.stems.split(",") if s.strip()]
+    stems = list(dict.fromkeys(s.strip() for s in (args.stems or "").split(",") if s.strip()))
+    if set(stems) - PROGRAMS.keys():
+        ap.error("--stems expects pitched tracks: vocals,bass,other,guitar,piano,mix")
     ok = sum(process(f, outdir, stems, args.onset_threshold,
-                     args.frame_threshold, args.min_note_ms) for f in files)
+                     args.frame_threshold, args.min_note_ms, args.profile) for f in files)
     print(f"done: {ok}/{len(files)} succeeded")
     sys.exit(0 if ok == len(files) else 2)
 

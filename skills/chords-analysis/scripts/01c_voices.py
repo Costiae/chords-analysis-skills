@@ -8,7 +8,7 @@
             走 bass.py:basic-pitch 事件式检测 + 音域折返 + 单声部化,
             pyin 仅作退化路径(见 bass.py 说明)。
 
-demucs 产物缓存在 <outdir>/.stems/<name>/,重复运行不再分离。
+demucs 产物按音频内容和模型缓存在 <outdir>/.stems/<name>/。
 
 用法:
   python 01c_voices.py <audio文件或目录> [--outdir out] [--skip-melody] [--skip-bass]
@@ -37,6 +37,8 @@ from pathlib import Path
 
 import numpy as np
 
+from separation import separate_stems
+
 AUDIO_EXT = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aiff", ".aif", ".wma"}
 SR = 44100
 PC_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
@@ -46,52 +48,6 @@ def find_audio(path: Path):
     if path.is_file():
         return [path]
     return sorted(p for p in path.rglob("*") if p.suffix.lower() in AUDIO_EXT)
-
-
-def resample_44k(audio: Path, tmpdir: Path) -> Path:
-    import librosa, soundfile as sf
-    y, sr = librosa.load(str(audio), sr=None, mono=True)
-    if abs(sr - SR) < 1:
-        return audio
-    tmpdir.mkdir(parents=True, exist_ok=True)
-    dest = tmpdir / f"{audio.stem}.44k.wav"
-    if not dest.exists():
-        sf.write(str(dest), librosa.resample(y, orig_sr=sr, target_sr=SR), SR)
-        print(f"[{audio.name}] resampled {sr}Hz -> {SR}Hz", flush=True)
-    return dest
-
-
-def separate_stems(audio: Path, cache_dir: Path) -> dict:
-    """返回 {'vocals': Path, 'bass': Path, ...};已存在则复用。
-
-    demucs_infer.separate_file 返回 (mixture, {stem: tensor[channels, samples]}),
-    需要自己落盘。"""
-    import demucs_infer
-    import soundfile as sf
-    dest = cache_dir / audio.stem
-    names = ["vocals", "bass", "drums", "other"]
-    if all((dest / f"{n}.wav").exists() for n in names):
-        return {n: dest / f"{n}.wav" for n in names}
-    dest.mkdir(parents=True, exist_ok=True)
-    print(f"[{audio.name}] separating stems (demucs) ...", flush=True)
-    result = demucs_infer.separate_file(str(audio))
-    if isinstance(result, tuple) and len(result) == 2 and isinstance(result[1], dict):
-        stems = result[1]
-    elif isinstance(result, dict):
-        stems = result
-    else:
-        raise RuntimeError(f"unexpected demucs output type: {type(result)}")
-
-    for n in names:
-        if n not in stems or stems[n] is None:
-            raise RuntimeError(f"demucs did not return stem '{n}'")
-        arr = stems[n]
-        if hasattr(arr, "detach"):
-            arr = arr.detach().cpu().numpy()
-        if getattr(arr, "ndim", 1) == 2:
-            arr = arr.T          # (channels, samples) -> (samples, channels)
-        sf.write(str(dest / f"{n}.wav"), arr, SR)
-    return {n: dest / f"{n}.wav" for n in names}
 
 
 def f0_to_notes(f0, voiced, times, hop_sec, min_dur=0.08):
@@ -172,7 +128,7 @@ def phrase_endings(notes, min_gap=0.35):
     return ends
 
 
-def analyze_melody(audio: Path, stems: dict):
+def analyze_melody(stems: dict):
     import librosa
     src = stems["vocals"]
     y, sr = librosa.load(str(src), sr=SR, mono=True)
@@ -206,19 +162,21 @@ def analyze_bass(stems: dict, bass_method="auto", cached_notes=None):
 def process(audio: Path, outdir: Path, do_melody=True, do_bass=True,
             bass_method="auto") -> bool:
     orig_stem = audio.stem
-    work = resample_44k(audio, outdir / ".resampled")
     try:
-        stems = separate_stems(work, outdir / ".stems")
+        separation, stems, manifest = separate_stems(audio, outdir)
     except Exception as e:
         print(f"[{orig_stem}] stem separation failed: {type(e).__name__}: {e}",
               file=sys.stderr)
         return False
 
-    doc = {"schema": "voices-v1", "stem_model": "htdemucs"}
+    doc = {"schema": "voices-v1", "stem_model": separation["model"],
+           "source_sha256": separation["source_sha256"],
+           "separation": manifest.relative_to(outdir).as_posix(),
+           "stem_take": stems["bass"].parent.name}
     if do_melody:
         try:
             print(f"[{orig_stem}] melody: pyin on vocals ...", flush=True)
-            doc["melody"] = analyze_melody(work, stems)
+            doc["melody"] = analyze_melody(stems)
             kc = doc["melody"]["key_candidates"][:2]
             kc_txt = ", ".join("{} ({})".format(c["key"], c["score"]) for c in kc)
             print(f"  notes={len(doc['melody']['notes'])} key_candidates={kc_txt}",
