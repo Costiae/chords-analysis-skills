@@ -60,7 +60,8 @@ def fmt_sec(s):
 
 def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: Optional[Path],
             voices_file: Optional[Path] = None, quality_file: Optional[Path] = None,
-            transcription_file: Optional[Path] = None, force_quality: bool = False):
+            transcription_file: Optional[Path] = None, force_quality: bool = False,
+            allow_stem_transcription: bool = True):
     sys.path.insert(0, str(Path(__file__).parent))
     import harmony as H
 
@@ -78,10 +79,12 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
     if struct_file and struct_file.exists():
         struct = json.loads(struct_file.read_text(encoding="utf-8-sig"))
     beats, downbeats, segments = None, None, None
+    meter_map = []
     if struct:
         beats = struct.get("beats")
         downbeats = struct.get("downbeats") or []
         segments = struct.get("segments") or []
+        meter_map = struct.get("meter_map") or []
     elif beats_file and beats_file.exists():
         beats = json.loads(beats_file.read_text(encoding="utf-8"))["beats"]
 
@@ -110,8 +113,10 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
         return None
 
     out_chords = []
+    meter_starts = [item["bar"] for item in meter_map]
     for c in chords:
         bar = beat = None
+        signature = None
         if downbeats:
             # 下拍已知:小节号 = 下拍索引,拍内位置按 beats 推
             i = bisect.bisect_right(downbeats, c["start"] + 1e-6) - 1
@@ -121,6 +126,14 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
                 j = bisect.bisect_right(grid, c["start"] + 1e-6) - 1
                 beat = max(1, j - first + 1)
                 bar = i + 1
+                if meter_map:
+                    change = meter_map[max(0, bisect.bisect_right(meter_starts, bar) - 1)]
+                    signature = [change["numerator"], change["denominator"]]
+                    if change["source"] == "manual":
+                        if i + 1 < len(downbeats):
+                            fraction = (c["start"] - downbeats[i]) / (downbeats[i + 1] - downbeats[i])
+                            beat = 1 + int(fraction * signature[0])
+                        beat = min(signature[0], max(1, beat))
         elif beats:
             i = bisect.bisect_right(beats, c["start"]) - 1
             if i >= 0:
@@ -145,6 +158,8 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
                  "bar": bar, "beat": beat,
                  "section": section_at(c["start"]),
                  "bass_pc": bass_pc, "bass_share": bass_share}
+        if signature:
+            entry["meter"] = signature
         if qsource:
             entry["quality_source"] = qsource
             entry["quality_margin"] = qmargin
@@ -217,9 +232,14 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
     key_cands = rank_keys(use_flats)
 
     # ---- 分段局部调性(先算,便于按段落拼写和弦) ----
+    key_changes = []
+    previous_key = None
     if segments:
         for seg in segments:
-            seg_chords = [c for c in out_chords if seg["start"] <= c["start"] < seg["end"]]
+            start, end = seg["start"], seg["end"]
+            seg_chords = [dict(c, start=max(start, c["start"]), end=min(end, c["end"]))
+                          for c in out_chords if c["label"] != "N"
+                          and c["start"] < end and c["end"] > start]
             if not seg_chords:
                 continue
             seg_hist = defaultdict(float)
@@ -227,12 +247,12 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
                 seg_hist[c["label"]] += c["end"] - c["start"]
             seg_use_flats = H.is_flat_key(key) if key else use_flats
             seg_prof = H.chord_profile(seg_hist, use_flats=seg_use_flats)
-            mel_notes = [n for n in melody_notes if seg["start"] <= n["start"] < seg["end"]]
+            mel_notes = [n for n in melody_notes if n["start"] < end and n["end"] > start]
             if mel_notes:
                 mel = {}
                 for n in mel_notes:
                     pc = H.pc_name(n["midi"] % 12, seg_use_flats)
-                    mel[pc] = mel.get(pc, 0.0) + (n["end"] - n["start"])
+                    mel[pc] = mel.get(pc, 0.0) + min(end, n["end"]) - max(start, n["start"])
                 cs, ms = sum(seg_prof.values()) or 1, sum(mel.values()) or 1
                 # 同上:旋律时长占本段比例越低,权重越小(器乐段几乎不参与)
                 mel_w = 1.2 * min(1.0, sum(mel.values()) / max(1e-6, seg["end"] - seg["start"]))
@@ -260,44 +280,30 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
                       and seg_keys[0]["score"] >= 0.5)
             # 稳定性先验:上一段调性在本段得分接近最优时保持不变
             # (解决 A major ↔ F# minor / Bb major ↔ G minor 这类关系调摇摆)
-            prev_key = None
-            for prev in segments:
-                if prev is seg:
-                    break
-                if prev.get("key"):
-                    prev_key = prev["key"]
-            stable = None
-            if strong and prev_key:
-                prev_e = sum(1 for e in seg_ends
-                             if e["midi"] % 12 == H.pc_index(prev_key.split()[0])) / tot
-                alt = (0.55 * H.key_score(seg_prof, prev_key, seg_use_flats)
-                       + 0.45 * H.diatonic_coverage(seg_chords, prev_key)
-                       + 0.25 * prev_e * ev_scale)
-                if seg_keys[0]["score"] - alt < 0.12:
-                    stable = H.canonical_key_name(prev_key)
+            winner = H.canonical_key_name(seg_keys[0]["key"])
+            candidates = {H.canonical_key_name(k["key"]): k for k in seg_keys}
+            previous_score = candidates.get(previous_key, {}).get("score")
+            margin = (round(seg_keys[0]["score"] - previous_score, 3)
+                      if previous_score is not None else None)
             if strong:
-                seg["key"] = stable or H.canonical_key_name(seg_keys[0]["key"])
-                seg["key_confidence"] = seg_keys[0]["score"]
-                seg["key_source"] = "stable" if stable else "estimated"
-                seg["key_candidates"] = [{"key": H.canonical_key_name(k["key"]),
-                                          "score": k["score"],
-                                          "diatonic": k.get("diatonic")}
-                                         for k in seg_keys[:2]]
+                stable = previous_key and winner != previous_key and margin is not None and margin < .12
+                selected = previous_key if stable else winner
+                seg["key"], seg["key_source"] = selected, "stable" if stable else "estimated"
+                if previous_key and selected != previous_key:
+                    key_changes.append({"time": start, "from": previous_key, "to": selected,
+                                        "evidence_end": end, "margin": margin,
+                                        "chords": len(seg_chords),
+                                        "source": "section_estimate"})
+                previous_key = selected
             else:
-                # 短段/弱证据:继承上一个可信段落的调性(避免半音拼写漂移)
-                inherited = key if key else H.canonical_key_name(seg_keys[0]["key"])
-                for prev in segments:
-                    if prev is seg:
-                        break
-                    if prev.get("key") and prev.get("key_source") == "estimated":
-                        inherited = prev["key"]
-                seg["key"] = inherited
-                seg["key_confidence"] = seg_keys[0]["score"]
+                seg["key"] = previous_key or key or winner
                 seg["key_source"] = "inherited"
-                seg["key_candidates"] = [{"key": H.canonical_key_name(k["key"]),
-                                          "score": k["score"],
-                                          "diatonic": k.get("diatonic")}
-                                         for k in seg_keys[:2]]
+            seg["key_confidence"] = candidates.get(seg["key"], {}).get("score")
+            seg["key_candidates"] = [{"key": H.canonical_key_name(k["key"]),
+                                      "score": k["score"],
+                                      "diatonic": k.get("diatonic"),
+                                      "tonic_evidence": k["tonic_evidence"]}
+                                     for k in seg_keys[:2]]
 
     # ---- 等音规范化(按段落调性)+ 转位(斜杠和弦) ----
     def key_for_time(t):
@@ -354,6 +360,7 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
         seg_keys = {s["key"] for s in (segments or []) if s.get("key")}
         if len(seg_keys) > 1:
             song["modulations"] = sorted(seg_keys)
+        song["key_changes"] = key_changes
 
     result = {
         "schema": "chords-v1",
@@ -372,6 +379,9 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
             "engine": struct.get("engine"),
             "bpm": struct.get("bpm"),
             "meter": struct.get("meter"),
+            "meter_map": struct.get("meter_map") or [],
+            "meter_review": struct.get("meter_review") or [],
+            "mixed_meter_evidence_gain": struct.get("mixed_meter_evidence_gain"),
             "tempo_range": struct.get("tempo_range"),
             "tempo_curve": struct.get("tempo_curve"),
             "downbeats": len(downbeats),
@@ -401,12 +411,13 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
     if transcription_file and transcription_file.exists():
         tr = json.loads(transcription_file.read_text(encoding="utf-8-sig"))
         digests = {value for value in (song.get("source_sha256"), tr.get("source_sha256")) if value}
-        if len(digests) < 2:
+        stems = tr.get("stems") or {}
+        if len(digests) < 2 and (allow_stem_transcription or stems.keys() <= {"mix"}):
             result["transcription"] = {
                 "engine": tr.get("engine"),
                 "status": tr.get("status"),
                 "notes_total": len(tr.get("notes") or []),
-                "stems": {k: v.get("notes") for k, v in (tr.get("stems") or {}).items()},
+                "stems": {k: v.get("notes") for k, v in stems.items()},
                 "midi": tr.get("midi"),
             }
     outdir.mkdir(parents=True, exist_ok=True)
@@ -444,6 +455,7 @@ def main():
                     help="01b_structure.py 输出 (.struct.json);缺省时自动在 outdir 找同名文件")
     ap.add_argument("--voices", default=None,
                     help="01c_voices.py 输出 (.voices.json);缺省时自动在 outdir 找同名文件")
+    ap.add_argument("--no-voices", action="store_true", help="忽略自动发现的分轨候选")
     ap.add_argument("--quality", default=None,
                     help="01d_quality.py 输出 (.quality.json);缺省时自动在 outdir 找同名文件")
     ap.add_argument("--transcription", default=None,
@@ -461,10 +473,11 @@ def main():
              Path(args.outdir) / f"{stem}.transcription.json"
         process(f, Path(args.outdir), beats,
                 sf if sf.exists() else None,
-                vf if vf.exists() else None,
+                vf if (args.voices or not args.no_voices) and vf.exists() else None,
                 qf if qf.exists() else None,
                 tf if tf.exists() else None,
-                force_quality=bool(args.quality))
+                force_quality=bool(args.quality),
+                allow_stem_transcription=bool(args.transcription) or not args.no_voices)
 
 
 if __name__ == "__main__":

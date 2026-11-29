@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -27,7 +28,17 @@ def musescore_binary(explicit=None):
     sys.path.insert(0, str(BAND_SCRIPTS))
     try:
         from score_tools import find_musescore
-        return find_musescore(explicit)
+        try:
+            return find_musescore(explicit)
+        except ValueError:
+            if sys.platform != "win32":
+                raise
+            for root in filter(None, (os.environ.get("ProgramW6432"), os.environ.get("ProgramFiles"))):
+                for name in ("MuseScore 4", "MuseScore Studio 4"):
+                    candidate = Path(root) / name / "bin" / "MuseScore4.exe"
+                    if candidate.is_file():
+                        return candidate
+            raise
     finally:
         sys.path.pop(0)
 

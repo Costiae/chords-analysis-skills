@@ -244,7 +244,7 @@ def coverage_breaks(chords, window=10.0, hop=4.0, threshold=0.8, min_windows=2):
 
 # ---------------------------------------------------------------- 离调
 
-def find_tonicizations(chords, sections, breaks=None):
+def find_tonicizations(chords, sections, breaks=None, key_changes=None):
     """找属方向解决(根音上行四度)、且目标不是段级主音的事件。
 
     级数一律相对**段级 key** 计算,不做局部替换——替换会让事件表失去可比性。
@@ -253,6 +253,9 @@ def find_tonicizations(chords, sections, breaks=None):
     """
     seq = [c for c in chords if c["label"] != "N"]
     breaks = breaks or []
+    candidates = (key_changes if key_changes is not None else
+                  [{"time": s["start"], "to": s["key"]} for s in sections
+                   if s.get("key") and s.get("key_source") == "estimated"])
 
     def break_at(t):
         for b in breaks:
@@ -302,8 +305,8 @@ def find_tonicizations(chords, sections, breaks=None):
             if root_pc(c["label"]) == kroot:
                 back = round(c["start"] - b["start"], 2)
                 break
-        nxt = next((s for s in sections if s.get("start", 0) > b["start"] - 1e-6), None)
-        confirmed = bool(nxt and nxt.get("key") == target_key)
+        confirmed = any(c["to"] == target_key and abs(c["time"] - b["start"]) <= 2.
+                        for c in candidates)
 
         if confirmed:
             kind = "modulation"
@@ -331,7 +334,7 @@ def find_tonicizations(chords, sections, breaks=None):
 
 # ---------------------------------------------------------------- 输出
 
-def build_md(song, breaks, events):
+def build_md(song, breaks, events, *, window=10., hop=4., threshold=.8, combined=False):
     out = [f"# {song.get('title', '')} — 段内调性与离调", ""]
     kbs = song.get("key_by_section") or []
     if kbs:
@@ -339,9 +342,19 @@ def build_md(song, breaks, events):
             f"{k['key']} {k['seconds']}s" for k in kbs))
     out.append(f"- 全局 key **只是摘要,不是分析单位**: {song.get('key')}"
                + ("(ambiguous)" if song.get("key_ambiguous") else ""))
-    out.append("- 方法:窗口 10s / 步长 4s;段级 key 覆盖率跌破 0.8 且连续两个窗口 = 缺口")
+    method = f"窗口 {window:g}s / 步长 {hop:g}s，覆盖率低于 {threshold:g} 且连续两个窗口记为缺口。"
+    out.append(f"- 方法：{method}")
     out.append("")
-    out.append("## 1. 段级 key 解释不了的区间")
+    if song.get("key_changes"):
+        out.extend(["## 段界转调候选", ""])
+        for change in song["key_changes"]:
+            out.append(f"- {change['time']:.2f}s · {change['from']} → {change['to']} "
+                       f"（段内证据至 {change['evidence_end']:.2f}s）")
+        out.append("")
+    if combined:
+        out = ["## 段内调性核验", "", method, ""]
+    level = "###" if combined else "##"
+    out.append(f"{level} 段级调性覆盖缺口")
     out.append("")
     if breaks:
         out.append("| 起 | 止 | 段 | 段级 key | 段覆盖率 | 最差窗口 | 局部最佳 | 局部覆盖率 | 关系 |")
@@ -350,7 +363,7 @@ def build_md(song, breaks, events):
             if not b.get("alt_reliable"):
                 rel = "过渡/半音段落"
             elif b["relation"] == "departure":
-                rel = "**换调**"
+                rel = "**局部调性变化候选**"
             else:
                 rel = "相对大小调(同音集)"
             out.append(f"| {b['start']:.1f}s | {b['end']:.1f}s | {b['section']} | "
@@ -360,10 +373,10 @@ def build_md(song, breaks, events):
     else:
         out.append("(无:段级 key 在整个段落内都能解释和弦)")
     out.append("")
-    out.append("> 区间边界来自 10s 窗口,所以起止有 ±10s 的模糊;`最差窗口` 是覆盖率最低的那个窗口的起点,")
+    out.append(f"> 区间边界来自 {window:g}s 窗口；`最差窗口` 是覆盖率最低的那个窗口的起点，")
     out.append("> 更接近真实转折点。")
     out.append("")
-    out.append("## 2. 属方向的离调 / 转调事件")
+    out.append(f"{level} 属方向的离调 / 转调事件")
     out.append("")
     out.append("| 时间 | 段 | 依据调 | 属 → 目标 | 目标级数 | 目标调 | 强度 | 回主音 | 判定 |")
     out.append("|---|---|---|---|---|---|---|---|---|")
@@ -374,6 +387,8 @@ def build_md(song, breaks, events):
                    f"{e['from']} → {e['to']} | {e['degree']} | {e['target_key']} | "
                    f"{e['strength']} | {back} | {e['kind']} |")
     out.append("")
+    if combined:
+        return "\n".join(out) + "\n"
     out.append("## 3. 按段的离调方向")
     out.append("")
     out.append("| 段 | 段级 key | 方向(级数) | 事件数 |")
@@ -392,7 +407,7 @@ def build_md(song, breaks, events):
     return "\n".join(out) + "\n"
 
 
-def process(path: Path, outdir: Path, window, hop, threshold, min_strength):
+def process(path: Path, outdir: Path, window, hop, threshold, min_strength, json_only=False):
     doc = json.loads(path.read_text(encoding="utf-8"))
     song = doc.get("song") or {}
     song.setdefault("title", path.name.replace(".chords.json", ""))
@@ -400,15 +415,18 @@ def process(path: Path, outdir: Path, window, hop, threshold, min_strength):
     sections = (doc.get("structure") or {}).get("segments") or []
 
     breaks = coverage_breaks(chords, window=window, hop=hop, threshold=threshold)
-    events = find_tonicizations(chords, sections, breaks)
+    changes = song.get("key_changes")
+    events = find_tonicizations(chords, sections, breaks, key_changes=changes)
     if min_strength == "strong":
         events = [e for e in events if e["strength"] == "strong"]
 
     name = path.name.replace(".chords.json", "")
-    md = build_md(song, breaks, events)
-    (outdir / f"{name}.localkeys.md").write_text(md, encoding="utf-8")
+    if not json_only:
+        md = build_md(song, breaks, events, window=window, hop=hop, threshold=threshold)
+        (outdir / f"{name}.localkeys.md").write_text(md, encoding="utf-8")
     payload = {"schema": "localkeys-v1", "window": window, "hop": hop,
-               "threshold": threshold, "breaks": breaks, "events": events}
+               "threshold": threshold, "breaks": breaks, "events": events,
+               "key_changes": changes or []}
     (outdir / f"{name}.localkeys.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -436,6 +454,7 @@ def main():
     ap.add_argument("--hop", type=float, default=4.0)
     ap.add_argument("--threshold", type=float, default=0.8)
     ap.add_argument("--min-strength", default="weak", choices=["weak", "strong"])
+    ap.add_argument("--json-only", action="store_true", help="Keep data for the combined report")
     args = ap.parse_args()
     src = Path(args.chords)
     if not src.exists():
@@ -443,7 +462,7 @@ def main():
         sys.exit(1)
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
-    process(src, outdir, args.window, args.hop, args.threshold, args.min_strength)
+    process(src, outdir, args.window, args.hop, args.threshold, args.min_strength, args.json_only)
 
 
 if __name__ == "__main__":

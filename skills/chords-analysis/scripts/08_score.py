@@ -28,7 +28,7 @@ import json
 import sys
 from pathlib import Path
 
-from score_grid import Grid, QUANT
+from score_grid import Grid, QUANT, tempo_marks
 
 MELODY_RANGE = (48, 84)   # C3..C6,人声/主旋律的合理音域
 BASS_RANGE = (23, 60)     # B0..C4(五弦贝斯低 B 也保留)
@@ -219,8 +219,8 @@ def chord_pitches(label, lo, hi):
 # ---------------------------------------------------------------- 写谱
 
 def build_score(doc, voices, materials, struct=None, with_harmony=True, stats=None):
-    from music21 import (stream, note, chord, meter, key, tempo, harmony,
-                         clef, tie, pitch, expressions)
+    from music21 import (stream, note, chord, meter, key, harmony,
+                         clef, tie, pitch, expressions, metadata)
     RehearsalMark = expressions.RehearsalMark
 
     st = struct or doc.get("structure") or {}
@@ -229,12 +229,13 @@ def build_score(doc, voices, materials, struct=None, with_harmony=True, stats=No
     chords = [c for c in (doc.get("chords") or []) if c["label"] != "N"]
     if not chords:
         return None
-    meter_n = int(st.get("meter") or 4)
     end_time = max(c["end"] for c in doc["chords"])
-    grid = Grid(st.get("downbeats") or [], meter_n, end_time, bpm=st.get("bpm"))
+    grid = Grid(st.get("downbeats") or [], st.get("meter"), end_time,
+                bpm=st.get("bpm"), meter_map=st.get("meter_map"), beats=st.get("beats"))
 
     # 调号(全曲)与段落调性
-    key_str = song.get("key") or "C major"
+    initial = next((s["key"] for s in segs if s.get("key_source") == "estimated" and s.get("key")), None)
+    key_str = initial or song.get("key") or "C major"
     def m21_key(ks):
         root, mode = ks.split(" ", 1)
         return key.Key(root.replace("♭", "-").replace("b", "-"), mode)
@@ -243,6 +244,14 @@ def build_score(doc, voices, materials, struct=None, with_harmony=True, stats=No
     bass_notes = ((voices.get("bass") or {}).get("notes") or [])
     melody = clean_notes(melody_notes, *MELODY_RANGE, grid)
     bass = clean_notes(bass_notes, *BASS_RANGE, grid, continuity=False)
+    required = [n["end"] for n in melody + bass]
+    if with_harmony:
+        for c in chords:
+            start = grid.quant(c["start"])
+            if start is not None:
+                required.append(max(start + 1 / QUANT, grid.quant(c["end"])))
+    if required:
+        grid.ensure_position(max(required))
 
     if stats is not None:
         stats.update({
@@ -260,7 +269,8 @@ def build_score(doc, voices, materials, struct=None, with_harmony=True, stats=No
         })
 
     score = stream.Score()
-    score.metadata = None
+    score.metadata = metadata.Metadata(title=f"{song.get('title') or 'Music'} (分析总谱)")
+    score.metadata.addContributor(metadata.Contributor(name="chords-analysis", role="arranger"))
     parts = []
 
     def new_part(name, clef_obj, program=None):
@@ -277,23 +287,21 @@ def build_score(doc, voices, materials, struct=None, with_harmony=True, stats=No
     parts = [mel_part, bass_part]
 
     # --- 每小节建容器
-    def make_measures(part):
+    def make_measures():
         ms = []
-        for k in range(grid.bars):
+        for k, (n, d) in enumerate(grid.signatures):
             m = stream.Measure(number=k + 1)
+            if not k or grid.signatures[k] != grid.signatures[k - 1]:
+                m.insert(0, meter.TimeSignature(f"{n}/{d}"))
             ms.append(m)
-        return ms
-
-    mel_measures = make_measures(mel_part)
-    bass_measures = make_measures(bass_part)
-
-    # 调号/拍号
-    for part, ms in ((mel_part, mel_measures), (bass_part, bass_measures)):
-        ms[0].insert(0, meter.TimeSignature(f"{meter_n}/4"))
         try:
             ms[0].insert(0, m21_key(key_str))
         except Exception:
             pass
+        return ms
+
+    mel_measures = make_measures()
+    bass_measures = make_measures()
 
     # 段落调性变化 + 排练号
     mat_by_start = {}
@@ -306,35 +314,23 @@ def build_score(doc, voices, materials, struct=None, with_harmony=True, stats=No
         if pos is None:
             continue
         bar = grid.bar_of(pos)
-        off = max(0.0, pos - bar * meter_n)
+        off = max(0.0, pos - grid.positions[bar])
         label = seg.get("label") or seg.get("name") or ""
         mat = mat_by_start.get(round(seg["start"], 2), {}).get("material")
         text = f"{label}{f' ({mat})' if mat else ''}"
         for ms in (mel_measures, bass_measures):
             ms[bar].insert(off, RehearsalMark(text))
-        # 调性变化
-        if seg.get("key"):
-            prev = None
-            for s2 in segs:
-                if s2["start"] < seg["start"] and s2.get("key"):
-                    prev = s2["key"]
-            if prev and prev != seg["key"]:
-                try:
-                    ms0 = mel_measures[bar]
-                    ms0.insert(off, m21_key(seg["key"]))
-                except Exception:
-                    pass
 
     # --- 音符落谱(跨小节拆分 + 连音线)
-    def add_pitched(measures, part, items, is_chord=None):
+    def add_pitched(measures, items, is_chord=None):
         for it in items:
             s, e = it["pos"], it["end"]
             first = True
             while s < e - 1e-9:
                 bar = grid.bar_of(s)
-                bar_end = (bar + 1) * meter_n
+                bar_end = grid.positions[bar + 1]
                 seg_end = min(e, bar_end)
-                off = s - bar * meter_n
+                off = s - grid.positions[bar]
                 ql = seg_end - s
                 if ql <= 1e-9:
                     break
@@ -350,8 +346,8 @@ def build_score(doc, voices, materials, struct=None, with_harmony=True, stats=No
                 s = seg_end
                 first = False
 
-    add_pitched(mel_measures, mel_part, melody)
-    add_pitched(bass_measures, bass_part, bass)
+    add_pitched(mel_measures, melody)
+    add_pitched(bass_measures, bass)
 
     # --- 和弦符号(挂到旋律谱上)
     seen = set()
@@ -364,7 +360,7 @@ def build_score(doc, voices, materials, struct=None, with_harmony=True, stats=No
             continue
         seen.add(key_pt)
         bar = grid.bar_of(pos)
-        off = max(0.0, pos - bar * meter_n)
+        off = max(0.0, pos - grid.positions[bar])
         try:
             cs = None
             for fig in dict.fromkeys([to_m21_symbol(c["label"]),
@@ -379,32 +375,15 @@ def build_score(doc, voices, materials, struct=None, with_harmony=True, stats=No
         except Exception:
             continue
 
-    # --- 速度表
-    curve = st.get("tempo_curve") or []
-    last_bpm = None
-    for k in range(grid.bars):
-        t = grid.db[k]
-        bpm = None
-        if curve:
-            near = min(curve, key=lambda x: abs(x["time"] - t))
-            if abs(near["time"] - t) <= 2.0:
-                bpm = float(near["bpm"])
-        if bpm is None and st.get("bpm"):
-            bpm = float(st["bpm"])
-        if bpm and (last_bpm is None or abs(bpm - last_bpm) >= 1.0):
-            mel_measures[k].insert(0, tempo.MetronomeMark(number=round(bpm, 1)))
-            last_bpm = bpm
+    for measure, marks in zip(mel_measures, tempo_marks(grid, grid.bars)):
+        for offset, mark in marks:
+            measure.insert(offset, mark)
 
     # --- 生成的和声声部
     if with_harmony:
         harm_part = new_part("Harmony (generated from symbols)", clef.TrebleClef())
         parts.append(harm_part)
-        h_measures = make_measures(harm_part)
-        h_measures[0].insert(0, meter.TimeSignature(f"{meter_n}/4"))
-        try:
-            h_measures[0].insert(0, m21_key(key_str))
-        except Exception:
-            pass
+        h_measures = make_measures()
         items = []
         for c in chords:
             s = grid.quant(c["start"])
@@ -416,20 +395,38 @@ def build_score(doc, voices, materials, struct=None, with_harmony=True, stats=No
                 if items[-1]["end"] - items[-1]["pos"] < 1.0 / QUANT - 1e-9:
                     items.pop()
             items.append({"pos": s, "end": e, "label": c["label"]})
-        add_pitched(h_measures, harm_part, items,
+        add_pitched(h_measures, items,
                     is_chord=lambda it: chord.Chord(chord_pitches(it["label"], *HARMONY_RANGE)))
 
-    for part, ms in zip(parts, [mel_measures, bass_measures] + ([h_measures] if with_harmony else [])):
-        for m in ms:
-            part.insert((m.number - 1) * meter_n, m)
+    measure_sets = [mel_measures, bass_measures] + ([h_measures] if with_harmony else [])
+    if "key_changes" in song:
+        key_changes = [(e["time"], e["to"]) for e in song["key_changes"]]
+    else:
+        key_changes = [(s["start"], s["key"]) for s in segs if s.get("key")]
+    previous_key = key_str
+    for time, change in key_changes:
+        pos = grid.quant(time)
+        if pos is None:
+            continue
+        if change != previous_key:
+            bar = grid.bar_of(pos)
+            off = pos - grid.positions[bar]
+            for ms in measure_sets:
+                ms[bar].insert(off, m21_key(change))
+            previous_key = change
+
+    for part, ms in zip(parts, measure_sets):
+        for bar, m in enumerate(ms):
+            part.insert(grid.positions[bar], m)
 
     # 收敛到总长度:空小节补全休止(否则 MusicXML 会出现 0 长度小节)
-    for ms in ([mel_measures, bass_measures] + ([h_measures] if with_harmony else [])):
-        for m in ms:
+    for ms in measure_sets:
+        for bar, m in enumerate(ms):
+            length = grid.bar_quarters(bar)
             m.makeRests(fillGaps=True, inPlace=True)
-            if m.highestTime < meter_n - 1e-6:
+            if m.highestTime < length - 1e-6:
                 m.insert(max(0.0, m.highestTime),
-                         note.Rest(quarterLength=meter_n - m.highestTime))
+                         note.Rest(quarterLength=length - m.highestTime))
     score.insert(0, parts[0])
     for p in parts[1:]:
         score.insert(0, p)
@@ -444,10 +441,13 @@ def main():
     ap = argparse.ArgumentParser(description="write MusicXML + tempo-mapped MIDI")
     ap.add_argument("chords", help="out/<name>.chords.json")
     ap.add_argument("--voices", default=None)
+    ap.add_argument("--no-voices", action="store_true", help="忽略自动发现的分轨候选")
     ap.add_argument("--materials", default=None)
     ap.add_argument("--struct", default=None, help="out/<name>.struct.json (downbeats list)")
     ap.add_argument("--outdir", default="out")
     ap.add_argument("--no-harmony-part", action="store_true")
+    ap.add_argument("--no-pdf", action="store_true", help="Skip the PDF previews")
+    ap.add_argument("--musescore-bin", help="MuseScore Studio executable for PDF previews")
     args = ap.parse_args()
 
     src = Path(args.chords)
@@ -461,12 +461,13 @@ def main():
     struct_p = Path(args.struct) if args.struct else src.with_name(
         src.name.replace(".chords.json", ".struct.json"))
     doc = json.loads(src.read_text(encoding="utf-8"))
-    voices = json.loads(voices_p.read_text(encoding="utf-8")) if voices_p.exists() else {}
+    use_voices = (args.voices or not args.no_voices) and voices_p.exists()
+    voices = json.loads(voices_p.read_text(encoding="utf-8")) if use_voices else {}
     mats = json.loads(mat_p.read_text(encoding="utf-8")) if mat_p.exists() else {}
     struct = json.loads(struct_p.read_text(encoding="utf-8")) if struct_p.exists() else {}
     # chords.json 里的 downbeats 只是数量;真正的下拍时间序列在 struct.json
     merged = dict(doc.get("structure") or {})
-    for k in ("downbeats", "beats", "tempo_curve", "tempo_range", "bpm", "meter"):
+    for k in ("downbeats", "beats", "tempo_curve", "tempo_range", "bpm", "meter", "meter_map"):
         if k in struct:
             merged[k] = struct[k]
     outdir = Path(args.outdir)
@@ -494,27 +495,31 @@ def main():
     lead_path = outdir / f"{name}.lead.musicxml"
     full_path = outdir / f"{name}.score.musicxml"
     mid_path = outdir / f"{name}.score.mid"
+    xml_files = []
 
     # 功能谱:只保留旋律声部(带和弦符号)
     try:
-        from music21 import stream
+        from music21 import metadata, stream
         lead = stream.Score()
+        title = doc.get("song", {}).get("title") or name
+        lead.metadata = metadata.Metadata(title=f"{title} (功能谱)")
+        lead.metadata.addContributor(metadata.Contributor(name="chords-analysis", role="arranger"))
         lead.insert(0, score.parts[0])
         lead.write("musicxml", fp=str(lead_path))
+        xml_files.append(lead_path)
     except Exception as e:
         print(f"lead export failed: {e}", file=sys.stderr)
 
     try:
         score.write("musicxml", fp=str(full_path))
+        xml_files.append(full_path)
         score.write("midi", fp=str(mid_path))
     except Exception as e:
         print(f"score export failed: {e}", file=sys.stderr)
         sys.exit(1)
 
     st = merged
-    grid = Grid(st.get("downbeats") or [], st.get("meter") or 4,
-                max(c["end"] for c in doc["chords"]), bpm=st.get("bpm"))
-    # 谱面自检:所有小节必须等长,否则导出后节拍会错位
+    # Mixed meters intentionally produce different lengths.
     lengths = []
     for p in score.parts:
         for m in p.getElementsByClass("Measure"):
@@ -523,18 +528,25 @@ def main():
         score_stats["measure_len_min"] = min(lengths)
         score_stats["measure_len_max"] = max(lengths)
         score_stats["measures_uniform"] = (max(lengths) - min(lengths)) < 1e-6
+        score_stats["measures_match_meter"] = all(
+            abs(m.highestTime - m.barDuration.quarterLength) < 1e-6
+            for p in score.parts for m in p.getElementsByClass("Measure"))
     summary = {
         "schema": "score-v1",
-        "bars": grid.bars,
+        "bars": score_stats["bars"],
         "meter": st.get("meter"),
+        "meter_map": st.get("meter_map") or [],
         "quantization": f"1/{QUANT * 4} note ({QUANT}/quarter)",
         "parts": [p.partName for p in score.parts],
         "checks": score_stats,
-        "files": [str(lead_path), str(full_path), str(mid_path)],
+        "files": [str(path) for path in (*xml_files, mid_path)],
     }
+    if not args.no_pdf:
+        from score_pdf import previews
+        summary["files"].extend(str(path) for path in previews(xml_files, args.musescore_bin))
     (outdir / f"{name}.score.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"[{name}] {grid.bars} bars, parts={summary['parts']}")
+    print(f"[{name}] {summary['bars']} bars, parts={summary['parts']}")
     print(f"  -> {lead_path}")
     print(f"  -> {full_path}")
     print(f"  -> {mid_path}")

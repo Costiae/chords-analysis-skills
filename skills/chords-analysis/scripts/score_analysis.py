@@ -92,8 +92,8 @@ def musicxml_root(path):
     return root
 
 
-def percussion_notation(path):
-    """Recover score-part MIDI-unpitched mappings that music21 can drop."""
+def musicxml_playback(path):
+    """Recover MusicXML playback tempo and percussion events that music21 can drop."""
     root = musicxml_root(path)
     programs = {}
     for part in root.findall("part-list/score-part"):
@@ -101,20 +101,32 @@ def percussion_notation(path):
                   for item in part.findall("midi-instrument") if item.findtext("midi-unpitched")}
         if values:
             programs[part.get("id")] = values
-    hits = {}
+    hits, tempos = {}, {}
     for part in root.findall("part"):
         part_id = part.get("id")
-        if part_id not in programs:
-            continue
+        drum_programs = programs.get(part_id, {})
         divisions = 1
         for measure in part.findall("measure"):
             offset, previous = Fraction(0), Fraction(0)
+            number = measure.get("number")
             for item in measure:
                 if item.tag == "attributes" and item.findtext("divisions"):
-                    divisions = int(item.findtext("divisions"))
+                    divisions = Fraction(item.findtext("divisions"))
+                if item.tag in ("direction", "sound"):
+                    sound = item.find("sound") if item.tag == "direction" else item
+                    bpm = float(sound.get("tempo", 0)) if sound is not None else 0
+                    if bpm > 0:
+                        shift = sound.find("offset")
+                        direction_offset = item.find("offset")
+                        if (shift is None and direction_offset is not None
+                                and direction_offset.get("sound") == "yes"):
+                            shift = direction_offset
+                        pos = offset if shift is None else offset + Fraction(shift.text) / divisions
+                        tempos.setdefault((part_id, number), {})[pos] = bpm
+                    continue
                 if item.tag not in ("note", "backup", "forward"):
                     continue
-                duration = Fraction(int(item.findtext("duration", "0")), divisions)
+                duration = Fraction(item.findtext("duration", "0")) / divisions
                 if item.tag != "note":
                     offset += -duration if item.tag == "backup" else duration
                     continue
@@ -122,12 +134,12 @@ def percussion_notation(path):
                     previous = offset
                     offset += duration
                 instrument = item.find("instrument")
-                if item.find("unpitched") is not None and instrument is not None:
-                    key = (part_id, measure.get("number"), beats(previous),
+                if drum_programs and item.find("unpitched") is not None and instrument is not None:
+                    key = (part_id, number, beats(previous),
                            item.findtext("voice", "1"), item.findtext("staff", "1"),
                            item.find("grace") is not None)
-                    hits.setdefault(key, deque()).append(programs[part_id].get(instrument.get("id")))
-    return hits
+                    hits.setdefault(key, deque()).append(drum_programs.get(instrument.get("id")))
+    return hits, tempos
 
 
 def notation_score(path):
@@ -135,23 +147,27 @@ def notation_score(path):
 
     is_midi = path.suffix.lower() in (".mid", ".midi")
     score = converter.parse(str(path), forceSource=True, **({"quantizePost": False} if is_midi else {}))
-    percussion = {} if is_midi else percussion_notation(path)
+    percussion, xml_tempos = ({}, {}) if is_midi else musicxml_playback(path)
     parts = []
     for i, part in enumerate(list(score.parts) or [score], 1):
         events, bars, markers = [], [], []
         part_instrument = part.getInstrument(returnDefault=False)
         part_id = getattr(part_instrument, "partId", None)
         staff_id = str(part.id).partition("-Staff")[2] or "1"
+        playback_tempos = {}
         for measure in part.getElementsByClass(stream.Measure):
-            bars.append({"number": measure.measureNumberWithSuffix(),
-                         "start_q": beats(measure.getOffsetInHierarchy(part)),
+            number = measure.measureNumberWithSuffix()
+            start = beats(measure.getOffsetInHierarchy(part))
+            bars.append({"number": number, "start_q": start,
                          "duration_q": beats(measure.duration.quarterLength)})
+            for offset, bpm in xml_tempos.get((part_id, number), {}).items():
+                playback_tempos[beats(Fraction(start) + offset)] = bpm
         for item in part.recurse():
             if isinstance(item, meter.TimeSignature):
                 value = {"meter": [item.numerator, item.denominator]}
             elif isinstance(item, tempo.MetronomeMark):
                 bpm = item.getQuarterBPM()
-                if bpm is None:
+                if bpm is None or beats(item.getOffsetInHierarchy(part)) in playback_tempos:
                     continue
                 value = {"quarter_bpm": float(bpm)}
             elif isinstance(item, key.KeySignature):
@@ -214,6 +230,8 @@ def notation_score(path):
             else:
                 continue
             markers.append(dict(value, start_q=beats(item.getOffsetInHierarchy(part))))
+        markers.extend({"start_q": offset, "quarter_bpm": bpm} for offset, bpm in playback_tempos.items())
+        markers.sort(key=lambda marker: Fraction(marker["start_q"]))
         parts.append({"id": f"part-{i}", "name": getattr(part, "partName", None) or f"Part {i}",
                       "measures": bars, "markers": markers, "events": events})
     title = score.metadata.title if score.metadata else None

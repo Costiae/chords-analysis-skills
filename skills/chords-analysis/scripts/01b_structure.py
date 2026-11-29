@@ -26,6 +26,7 @@ import argparse, json, sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from meter_analysis import apply_manual_meter, inferred_meter, mixed_downbeats
 from separation import cached_separation, source_id
 
 AUDIO_EXT = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aiff", ".aif", ".wma"}
@@ -53,23 +54,34 @@ def tempo_curve(beats, window=8, hop=4):
 
 def run_allin1(audio: Path, stems=None):
     import allin1_infer as allin1
-    if stems:
-        with TemporaryDirectory() as work:
-            r = allin1.analyze(stems_input={k: v.resolve() for k, v in stems.items()},
-                               demix_dir=Path(work) / "demix", spec_dir=Path(work) / "spec",
-                               keep_byproducts=False, multiprocess=False)
-    else:
-        r = allin1.analyze(str(audio), keep_byproducts=False)
+    source = ({"stems_input": {k: v.resolve() for k, v in stems.items()}} if stems
+              else {"paths": str(audio.resolve())})
+    with TemporaryDirectory() as work:
+        r = allin1.analyze(**source, demix_dir=Path(work) / "demix", spec_dir=Path(work) / "spec",
+                           keep_byproducts=False, multiprocess=False, include_activations=True)
     beat_positions = list(getattr(r, "beat_positions", None) or [])
-    meter = max(beat_positions) if beat_positions else None
     beats = [round(float(b), 3) for b in (r.beats or [])]
+    downbeats = [round(float(b), 3) for b in (r.downbeats or [])]
+    activations = getattr(r, "activations", None) or {}
+    mixed = (mixed_downbeats(beats, downbeats, activations, getattr(r, "activation_fps", None))
+             if {"beat", "downbeat"} <= activations.keys() else None)
+    if mixed:
+        downbeats, beat_positions, meter_gain = mixed
+    meter_map, meter_review = inferred_meter(beats, downbeats, beat_positions)
+    meter = meter_map[0]["numerator"] if meter_map else max(beat_positions, default=0) or None
+    if mixed:
+        for change in meter_map:
+            change["source"] = "activation_decode"
     curve = tempo_curve(beats)
-    return {
+    doc = {
         "schema": "struct-v1",
         "bpm": float(r.bpm) if r.bpm else None,
         "meter": meter,
         "beats": beats,
-        "downbeats": [round(float(b), 3) for b in (r.downbeats or [])],
+        "downbeats": downbeats,
+        "beat_positions": beat_positions,
+        "meter_map": meter_map,
+        "meter_review": meter_review,
         "segments": [{"start": round(float(s.start), 3), "end": round(float(s.end), 3),
                       "label": str(s.label)} for s in (r.segments or [])],
         "tempo_curve": curve,
@@ -77,6 +89,9 @@ def run_allin1(audio: Path, stems=None):
                         if curve else None),
         "engine": "allin1",
     }
+    if mixed:
+        doc["mixed_meter_evidence_gain"] = meter_gain
+    return doc
 
 
 def run_madmom_beats(audio: Path):
@@ -111,7 +126,7 @@ def resample_44k(audio: Path, tmpdir: Path) -> Path:
     return dest
 
 
-def process(audio: Path, outdir: Path) -> bool:
+def process(audio: Path, outdir: Path, manual_meter=None) -> bool:
     orig_stem = audio.stem
     digest = source_id(audio)
     try:
@@ -129,6 +144,12 @@ def process(audio: Path, outdir: Path) -> bool:
         except Exception as e2:
             print(f"[{orig_stem}] structure FAILED entirely: {e2}", file=sys.stderr)
             return False
+    if manual_meter is not None:
+        try:
+            apply_manual_meter(doc, manual_meter)
+        except ValueError as exc:
+            print(f"[{orig_stem}] invalid meter map: {exc}", file=sys.stderr)
+            return False
     doc["source_sha256"] = digest
     dest = outdir / f"{orig_stem}.struct.json"
     dest.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -145,15 +166,26 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("input")
     ap.add_argument("--outdir", default="out")
+    ap.add_argument("--meter-map", type=Path, help="JSON meter changes for a single file")
     args = ap.parse_args()
     src = Path(args.input)
     files = find_audio(src)
     if not files:
         print(f"no audio files found under {src}", file=sys.stderr)
         sys.exit(1)
+    manual_meter = None
+    if args.meter_map:
+        if not src.is_file():
+            ap.error("--meter-map requires a single audio file")
+        try:
+            manual_meter = json.loads(args.meter_map.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            ap.error(f"cannot read meter map: {exc}")
+        if not isinstance(manual_meter, (list, dict)):
+            ap.error("meter map must be a list or an object with changes and optional downbeats")
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
-    ok = sum(process(f, outdir) for f in files)
+    ok = sum(process(f, outdir, manual_meter) for f in files)
     print(f"done: {ok}/{len(files)} succeeded")
     sys.exit(0 if ok == len(files) else 2)
 

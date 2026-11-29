@@ -34,6 +34,7 @@ import os
 import shutil
 import subprocess
 import sys
+from importlib import import_module
 from pathlib import Path
 
 PX_PER_SEC = 70.0
@@ -191,7 +192,8 @@ def ensure_preview(src: Path, outdir: Path, name: str):
         return None
 
 
-def build_page(doc, voices, materials, struct, audio_rel, px, localkeys=None):
+def build_page(doc, voices, materials, struct, audio_rel, px, localkeys=None,
+               review_html=None, review_css=""):
     song = doc.get("song") or {}
     chords = [c for c in (doc.get("chords") or []) if c["label"] != "N"]
     segs = (doc.get("structure") or {}).get("segments") or []
@@ -412,9 +414,13 @@ def build_page(doc, voices, materials, struct, audio_rel, px, localkeys=None):
                  if audio_rel else '<audio id="au" preload="auto"></audio>')
     audio_note = "" if audio_rel else (
         '<p class="warn">未找到音频文件或 ffmpeg,播放器将静音;谱面仍可拖动查看。</p>')
+    review_label = "和弦、音符与鼓点候选" if melody or bass else "和弦与段落核对图"
+    review_panel = "" if review_html is None else (
+        f'<details class="review"><summary>{review_label}</summary>{review_html}</details>'
+    )
 
     return f"""<!doctype html>
-<html lang="zh"><head><meta charset="utf-8">
+<html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(song.get('title',''))} · 跟随播放</title>
 <style>
  html,body{{margin:0;height:100%;background:#fafafa;color:#263238;
@@ -423,14 +429,18 @@ def build_page(doc, voices, materials, struct, audio_rel, px, localkeys=None):
    padding:8px 14px}}
  h1{{font-size:15px;margin:0 0 6px}}
  .bar{{display:flex;align-items:center;gap:10px;font-size:12px;color:#546e7a}}
- button{{width:34px;height:30px;border:1px solid #cfd8dc;background:#fff;border-radius:6px;
-   cursor:pointer;font-size:14px}}
+ button{{min-width:3.5rem;min-height:32px;border:1px solid #cfd8dc;background:#fff;border-radius:6px;
+   cursor:pointer;font:inherit}}
  button:hover{{background:#f5f5f5}}
- input[type=range]{{flex:1;accent-color:#e53935}}
+ input[type=range]{{flex:1;min-width:0;accent-color:#e53935}}
  .time{{font-variant-numeric:tabular-nums;min-width:96px;text-align:right}}
  .wrap{{overflow-x:auto;overflow-y:hidden;border-bottom:1px solid #e0e0e0;background:#fff;
    cursor:pointer}}
- .hint{{font-size:11px;color:#90a4ae;padding:6px 14px}}
+ .hint{{font-size:12px;color:#546e7a;line-height:1.5;padding:8px 14px}}
+ .review{{margin-top:10px;border-top:1px solid #d9e0e4}}
+ .review summary{{cursor:pointer;padding:12px 14px;color:#254c6b;font-size:14px;font-weight:600}}
+ .review summary:hover{{background:#edf2f6}}
+ :focus-visible{{outline:2px solid #1565c0;outline-offset:2px}}
  #score .nt{{opacity:.62}}
  #score .nt.on{{opacity:1}}
  #score .nt.on .head{{fill:#e53935;stroke:#fff}}
@@ -438,12 +448,13 @@ def build_page(doc, voices, materials, struct, audio_rel, px, localkeys=None):
  #score .ch.cur{{opacity:1}}
  #score .ch.cur text{{fill:#e53935}}
  .warn{{color:#e65100;font-size:12px;padding:6px 14px}}
+ {review_css}
 </style></head><body>
 <header>
  <h1>{esc(song.get('title',''))} · 跟随播放</h1>
  <div class="bar">
-  <button id="pp" title="播放/暂停 (空格)">▶</button>
-  <input id="seek" type="range" min="0" max="{duration:.2f}" step="0.01" value="0">
+  <button id="pp" type="button" title="播放/暂停 (空格)">播放</button>
+  <input id="seek" type="range" aria-label="播放位置" min="0" max="{duration:.2f}" step="0.01" value="0">
   <span class="time"><span id="cur">0:00</span> / <span id="dur">0:00</span></span>
   <label><input id="follow" type="checkbox" checked> 跟随</label>
  </div>
@@ -451,7 +462,8 @@ def build_page(doc, voices, materials, struct, audio_rel, px, localkeys=None):
 {audio_tag}
 {audio_note}
 <div class="wrap" id="wrap">{svg}</div>
-<div class="hint">点击谱面任意位置跳转 · 空格播放/暂停 · 红色=当前音/和弦 · 段落带第二行=调式,左侧色条按调区分 · 谱上 ♯/♭ 是调号,只有调外音才单独标升降号 · 横轴间距即节奏,悬停显示测得秒数</div>
+<div class="hint">点击谱面跳转。红色标出当前音符和和弦；悬停可查看原录音时间。</div>
+{review_panel}
 <script>
 const au=document.getElementById('au'), wrap=document.getElementById('wrap');
 const ph=document.getElementById('ph'), dot=document.getElementById('phdot');
@@ -494,12 +506,15 @@ function frame(){{
   }}
   if(playing) raf=requestAnimationFrame(frame);
 }}
-function toggle(){{
-  if(playing){{ au.pause(); playing=false; pp.textContent='▶'; cancelAnimationFrame(raf); }}
-  else {{ au.play(); playing=true; pp.textContent='❚❚'; raf=requestAnimationFrame(frame); }}
+async function toggle(){{
+  if(playing){{ au.pause(); playing=false; pp.textContent='播放'; cancelAnimationFrame(raf); }}
+  else {{
+    try {{ await au.play(); playing=true; pp.textContent='暂停'; raf=requestAnimationFrame(frame); }}
+    catch (err) {{ pp.title='无法播放，请确认音频文件可读取'; }}
+  }}
 }}
 pp.onclick=toggle;
-au.addEventListener('ended',()=>{{playing=false;pp.textContent='▶';}});
+au.addEventListener('ended',()=>{{playing=false;pp.textContent='播放';}});
 seek.oninput=()=>{{ au.currentTime=+seek.value; if(!playing) frame(); }};
 wrap.onclick=(ev)=>{{
   const r=wrap.querySelector('svg').getBoundingClientRect();
@@ -508,7 +523,9 @@ wrap.onclick=(ev)=>{{
   au.currentTime=t; if(!playing) frame();
 }};
 document.addEventListener('keydown',(e)=>{{
-  if(e.code==='Space'){{ e.preventDefault(); toggle(); }}
+  if(e.code==='Space' && !e.repeat && !e.target.closest('button,input,summary,a,[tabindex],[contenteditable]')){{
+    e.preventDefault(); toggle();
+  }}
 }});
 frame();
 </script>
@@ -523,12 +540,14 @@ def main():
     ap = argparse.ArgumentParser(description="audio-following score player (HTML)")
     ap.add_argument("chords", help="out/<name>.chords.json")
     ap.add_argument("--voices", default=None)
+    ap.add_argument("--no-voices", action="store_true", help="忽略自动发现的分轨候选")
     ap.add_argument("--materials", default=None)
     ap.add_argument("--struct", default=None)
     ap.add_argument("--localkeys", default=None, help="out/<name>.localkeys.json (intra-section key changes)")
     ap.add_argument("--audio", default=None)
     ap.add_argument("--outdir", default="out")
     ap.add_argument("--px", type=float, default=PX_PER_SEC)
+    ap.add_argument("--include-review", action="store_true", help="Embed the note and drum overview")
     args = ap.parse_args()
 
     src = Path(args.chords)
@@ -544,7 +563,8 @@ def main():
     doc = json.loads(src.read_text(encoding="utf-8"))
     vp, mp, sp = side(".voices.json", args.voices), side(".materials.json", args.materials), side(".struct.json", args.struct)
     lp = side(".localkeys.json", getattr(args, "localkeys", None))
-    voices = json.loads(vp.read_text(encoding="utf-8")) if vp.exists() else {}
+    use_voices = args.voices or not args.no_voices
+    voices = json.loads(vp.read_text(encoding="utf-8")) if use_voices and vp.exists() else {}
     mats = json.loads(mp.read_text(encoding="utf-8")) if mp.exists() else {}
     struct = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else {}
     loc = json.loads(lp.read_text(encoding="utf-8")) if lp.exists() else {}
@@ -559,7 +579,16 @@ def main():
     if audio_rel is None and audio_src:
         audio_rel = Path(os.path.relpath(audio_src.resolve(), outdir.resolve())).as_posix()
 
-    page = build_page(doc, voices, mats, struct, audio_rel, args.px, localkeys=loc)
+    overview, overview_css = None, ""
+    if args.include_review:
+        review = import_module("09_review")
+        drums = review.load_review_drums(voices, vp.parent, outdir, name) if use_voices else []
+        overview = review.build_html(doc, voices, mats, struct, review.PX_PER_SEC,
+                                     drums=drums, embedded=True)
+        overview_css = review.REVIEW_CSS
+    outdir.mkdir(parents=True, exist_ok=True)
+    page = build_page(doc, voices, mats, struct, audio_rel, args.px, localkeys=loc,
+                      review_html=overview, review_css=overview_css)
     out = outdir / f"{name}.player.html"
     out.write_text(page, encoding="utf-8")
     print(f"[{name}] -> {out}  audio={audio_rel}")

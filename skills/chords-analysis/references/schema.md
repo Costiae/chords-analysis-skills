@@ -55,7 +55,12 @@
   负责这一步;拼不出常规音名(需三升/三降)时才退回等音名。
 - `chords[].key_context`:可选。该和弦所处的段落局部调性(拼写依据)。
 - `bar` / `beat`:小节号与拍位(来自 01b 的下拍对齐);无结构数据时为 null。
+- `chords[].meter`:可选的 `[分子, 分母]`，以该和弦起音所在小节为准。
 - `structure`(可选):`{engine, bpm, meter, downbeats, segments}`。
+  `meter` 保留首个拍号的分子供旧工具读取。优先用 `meter_map` 的
+  `{bar,time,numerator,denominator,source}` 读取每次拍号变化；`bar`
+  从首个下拍起算；`time` 是原录音秒数。`source` 区分 `beat_tracking`、
+  `activation_decode` 和 `manual`。`meter_review` 保留不确定的小节。
   `segments[].key` / `key_confidence` / `key_source` / `key_candidates` 为段落局部调性。
   `key_source` 取值:`estimated`(本段独立判定)、`stable`(与相邻段同调,
   防止关系调摇摆)、`inherited`(段太短/证据不足,沿用上一可信段)。
@@ -70,6 +75,9 @@
   (旋律乐句终止音落在主音的比例)。
   `song.key_ambiguous: true` 表示前两名分差过小,应当视为不确定并引用候选。
   `song.modulations`:全曲出现的所有调性。
+- `song.key_changes`:段界转调候选，按时间排列。每项含 `time`、`from`、`to`、
+  `evidence_end`、`chords` 和 `margin`（候选调相对原调的段内评分差）。
+  边界来自乐段模型。段内短暂离调或覆盖率缺口见 `localkeys-v1`。
 - `voices`(可选):`{melody_source, melody_notes, melody_pitch_class_profile,
   melody_phrase_endings, bass_notes, bass_inversions}`。
   完整结构见下节的 `voices-v1`。
@@ -317,18 +325,17 @@
 | `<name>.midi`, `<name>.<stem>.midi` | transcription MIDI (combined + per stem) |
 | `<name>.transcribed.musicxml` / `.transcribed.mscz` | editable pitched-transcription draft / optional native MuseScore project |
 | `<name>.lab` | MIREX .lab time tags (Sonic Visualiser, mir_eval) |
-| `<name>.map.md` | **harmonic map**: bar grid + Roman numerals + section progressions + n-grams |
-| `<name>.localkeys.md` | **section-key audit**: coverage gaps (where the section key fails) + tonicization events with direction |
-| `<name>.materials.md` | **section materials**: melody-contour clusters, label × material matrix, pre-chorus candidates |
+| `<name>.map.md`, `<name>.localkeys.md`, `<name>.materials.md` | Standalone reports; the full pipeline combines their content in `.analysis.md` |
 | `<name>.lead.musicxml` / `.score.musicxml` | lead sheet / three-part skeleton (melody + bass + generated harmony) |
+| `<name>.lead.pdf`, `<name>.score.pdf`, `<name>.transcribed.pdf` | Printable views of the corresponding MusicXML scores |
 | `<name>.score.mid` | tempo-mapped MIDI (bar-aligned, importable into a DAW) |
-| `<name>.review.html` | **human review page**: sections + chords + melody + bass (+ drum onsets) on one timeline |
-| `<name>.player.html` | **audio-following player**: original audio + simplified score + moving playhead |
+| `<name>.review.html` | Standalone note and drum review page |
+| `<name>.player.html` | Audio-following score with an expandable note and drum overview |
 | `audio/<name>.m4a` | 96k mono preview used by the player (generated with ffmpeg) |
 | `index.html` | **bundle**: per-track cards, score checks and links to every artifact |
 | `<name>.chords.eval.json` | evaluation scores vs a reference annotation (05_eval.py) |
 | `out/eval/<dataset>.<tag>.eval.json` | **external dataset evaluation** (12_eval_set.py; POP909 adapter) |
-| `<name>.analysis.md` | LLM analysis report |
+| `<name>.analysis.md` | Combined report with meter and key changes, harmonic map, local key audit, and section materials |
 
 `transcription-v1` retains `engine`, `stems`, `notes`, and `midi`. `profile` selects
 the standard four-source analysis or the detailed profile with guitar and piano
@@ -340,6 +347,7 @@ channel count, and frame count. `candidates` stores pre-filter Basic Pitch event
 to the original recording and optional `pitch_bends` in thirds of a semitone.
 `stems.<name>.note_source` is `voices` for reused bass events or `basic-pitch` for a fresh
 inference. Track and separation failures are recorded in the same report.
+New `midi` paths in the report and its stem records are relative to the report directory.
 
 ## score-analysis-v1（`<name>.score-analysis.json`）
 

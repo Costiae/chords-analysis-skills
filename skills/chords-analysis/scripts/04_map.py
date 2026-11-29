@@ -13,6 +13,7 @@
 """
 import argparse, json, sys
 from collections import defaultdict
+from importlib import import_module
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -66,7 +67,12 @@ def main():
     ap.add_argument("--top-ngrams", type=int, default=8)
     ap.add_argument("--min-ngram-len", type=int, default=2)
     ap.add_argument("--max-ngram-len", type=int, default=6)
+    ap.add_argument("--combined", action="store_true", help="Write a single .analysis.md report")
+    ap.add_argument("--local-keys", type=Path, help="Validated .localkeys.json for --combined")
+    ap.add_argument("--materials", type=Path, help="Validated .materials.json for --combined")
     args = ap.parse_args()
+    if (args.local_keys or args.materials) and not args.combined:
+        ap.error("--local-keys and --materials require --combined")
 
     if sys.stdout.encoding and sys.stdout.encoding.lower() not in ("utf-8", "utf8"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -76,6 +82,15 @@ def main():
     chords = doc["chords"]
     struct = doc.get("structure") or {}
     segments = struct.get("segments") or []
+    meter_map = struct.get("meter_map") or []
+    meter_review = struct.get("meter_review") or []
+    key_changes = song.get("key_changes") or []
+
+    def meter_label(change):
+        return f"{change['numerator']}/{change['denominator']}"
+
+    def time_label(t):
+        return f"{int(t // 60)}:{t % 60:04.1f}"
     global_key = song.get("key") or "C major"
 
     def key_at(t):
@@ -94,12 +109,17 @@ def main():
         return best or key_at(t0)
 
     out = []
-    out.append(f"# {song.get('title', Path(args.input).stem)} — 和声地图")
+    if args.combined:
+        out.append("<!-- chords-analysis:combined-report -->")
+    title = "音乐分析" if args.combined else "和声地图"
+    out.append(f"# {song.get('title', Path(args.input).stem)} — {title}")
     out.append("")
     meta = [f"调性 **{global_key}**"]
     if song.get("tempo_bpm"):
         meta.append(f"BPM {song['tempo_bpm']}")
-    if song.get("meter"):
+    if meter_map:
+        meta.append(" → ".join(meter_label(change) for change in meter_map))
+    elif song.get("meter"):
         meta.append(f"{song['meter']}/4")
     if struct.get("segments"):
         meta.append(f"{len(segments)} 段")
@@ -112,6 +132,24 @@ def main():
         out.append(f"- 旋律 {v.get('melody_notes')} 音 / 低音 {v.get('bass_notes')} 音 / "
                    f"转位 {v.get('bass_inversions')}")
     out.append("")
+
+    if meter_map or meter_review or key_changes:
+        out.extend(["## 拍号与调性变化", ""])
+        for change in meter_map:
+            source = {"manual": "手动标注", "beat_tracking": "节拍模型",
+                      "activation_decode": "下拍置信度解码"}.get(change["source"], change["source"])
+            out.append(f"- {time_label(change['time'])} · m{change['bar']} · {meter_label(change)}（{source}）")
+        for item in meter_review:
+            beats = item["observed_beats"]
+            detail = f"该小节观测到 {beats} 拍" if beats is not None else "拍点与下拍不一致"
+            out.append(f"- {time_label(item['time'])} · m{item['bar']} · 拍号待复核（{detail}）")
+        for change in key_changes:
+            margin = change.get("margin")
+            detail = f"，相对原调评分差 {margin:+.3f}" if margin is not None else ""
+            out.append(f"- {time_label(change['time'])} · 转调候选 {change['from']} → {change['to']}"
+                       f"（证据段至 {time_label(change['evidence_end'])}，"
+                       f"{change['chords']} 个和弦区间{detail}）")
+        out.append("")
 
     # ---- 小节网格 ----
     bars = [c for c in chords if c.get("bar")]
@@ -149,7 +187,7 @@ def main():
         out.append("")
         for s in segments:
             seg_chords = [c for c in chords if s["start"] <= c["start"] < s["end"]]
-            if not seg_chords:
+            if not seg_chords or all(c["label"] == "N" for c in seg_chords):
                 continue
             k = s.get("key") or key_at(s["start"])
             # 去重进行链(连续相同合并)
@@ -161,8 +199,8 @@ def main():
             dur = s["end"] - s["start"]
             rate = len(chain) / (dur / 60) if dur else 0
             kc = ""
-            if s.get("key_candidates") and len(s["key_candidates"]) > 1:
-                alt = s["key_candidates"][1]
+            alt = next((c for c in s.get("key_candidates", []) if c["key"] != k), None)
+            if alt:
                 kc = f"(备选 {alt['key']} {alt['score']})"
             out.append(f"### {s['label']} {int(s['start']//60)}:{s['start']%60:04.1f}–"
                        f"{int(s['end']//60)}:{s['end']%60:04.1f} · {k}{kc}")
@@ -202,8 +240,26 @@ def main():
                        f"{int(t//60)}:{t%60:04.1f} |")
         out.append("")
 
+    if args.local_keys:
+        local = json.loads(args.local_keys.read_text(encoding="utf-8-sig"))
+        if local.get("schema") != "localkeys-v1":
+            ap.error("expected localkeys-v1")
+        render_keys = import_module("06_local_keys").build_md
+        out.append(render_keys(song, local["breaks"], local["events"],
+                               window=local["window"], hop=local["hop"],
+                               threshold=local["threshold"], combined=True))
+    if args.materials:
+        materials = json.loads(args.materials.read_text(encoding="utf-8-sig"))
+        if materials.get("schema") != "materials-v1":
+            ap.error("expected materials-v1")
+        if materials["materials"]:
+            render_materials = import_module("07_sections").build_md
+            out.append(render_materials(song, materials["segments"], materials["materials"],
+                                        materials["pre_chorus_candidates"], combined=True))
+
     text = "\n".join(out)
-    dest = Path(args.outdir) / f"{Path(args.input).stem.removesuffix('.chords')}.map.md"
+    suffix = "analysis" if args.combined else "map"
+    dest = Path(args.outdir) / f"{Path(args.input).stem.removesuffix('.chords')}.{suffix}.md"
     dest.write_text(text, encoding="utf-8")
     print(text)
     print(f"\n-> {dest}")

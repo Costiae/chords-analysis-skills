@@ -90,8 +90,8 @@ audio/xxx.flac
   ├─ 01c_voices.py             aligned stereo Demucs stems → melody and bass evidence
   ├─ 01b_structure.py          segments, beats, downbeats, BPM, meter, tempo curve from shared stems
   ├─ 01d_quality.py            template quality refinement (skipped when BTC active)
-  ├─ 01e_transcribe.py         Basic Pitch per stem → MIDI + note events
-  │  transcription_score.py   note events → editable MusicXML and optional MuseScore project
+  ├─ 01e_transcribe.py         Basic Pitch on original audio → MIDI + note events
+  │  transcription_score.py   note events → editable MusicXML + PDF preview
   ▼
 out/xxx.struct.json / xxx.voices.json / xxx.quality.json / xxx.transcription.json
   │  scripts/02_format.py      fuse into chords-v1: bar/beat/section/bass per chord,
@@ -99,17 +99,16 @@ out/xxx.struct.json / xxx.voices.json / xxx.quality.json / xxx.transcription.jso
   ▼
 out/xxx.chords.json  ★ authoritative + xxx.lab (MIREX)
   │  scripts/03_summarize.py   timeline + harmonic rhythm
-  │  scripts/04_map.py         harmonic map (bar grid, Roman numerals, n-grams)
+  │  scripts/04_map.py         combined analysis (bar grid, local keys, section materials)
   │  scripts/05_eval.py        mir_eval regression vs reference annotation
   │  scripts/12_eval_set.py    external dataset eval (POP909), regression baseline
   │  scripts/06_local_keys.py  section-key audit: coverage gaps + tonicization directions
   │  scripts/07_sections.py   section materials from melody contour + chords, label × material
-  │  scripts/08_score.py      MusicXML (lead sheet + 3-part) + tempo-mapped MIDI
-  │  scripts/09_review.py     self-contained HTML review page (piano roll + chords + sections + drum onsets)
-  │  scripts/11_player.py     audio-following score player (original audio + moving playhead)
+  │  scripts/08_score.py      MusicXML + PDF (lead sheet + 3-part) + tempo-mapped MIDI
+  │  scripts/11_player.py     audio-following score and expandable note/drum review
   │  scripts/10_bundle.py     out/index.html — one entry point linking every artifact
   ▼
-out/index.html · xxx.map.md · xxx.lead.musicxml · xxx.score.mid · xxx.review.html · xxx.analysis.md
+out/index.html · xxx.analysis.md · xxx.player.html · xxx.{lead,score,transcribed}.{musicxml,pdf}
 ```
 
 ## What a complete analysis covers
@@ -118,7 +117,7 @@ out/index.html · xxx.map.md · xxx.lead.musicxml · xxx.score.mid · xxx.review
 |---|---|---|
 | Chords | madmom ensemble (2 engines, cross-validated) | onset/offset + confidence |
 | **Large-vocab chords** | **BTC-170 (BTC transformer, HF weights)** | **170 classes: maj7/min7/7/sus/dim/aug** |
-| Bar grid | all-in-one downbeats + meter | `bar` / `beat` per chord |
+| Bar grid | all-in-one beats and downbeat evidence | `bar` / `beat` per chord, `structure.meter_map` |
 | Sections | all-in-one functional labels | intro/verse/chorus/bridge/outro |
 | Tempo | all-in-one + beat-interval curve | BPM + meter + tempo curve |
 | Melody | demucs vocals + pyin | notes, pitch-class profile, phrase endings |
@@ -129,9 +128,9 @@ out/index.html · xxx.map.md · xxx.lead.musicxml · xxx.score.mid · xxx.review
 | Tonicization | `06_local_keys.py` (dominant → target resolutions) | direction (V/vi, V/III…), duration |
 | Section material | `07_sections.py` (transposition-invariant melody contour + chords) | material IDs, label × material matrix, pre-chorus |
 | **Score** | **`08_score.py` (downbeat grid + tempo curve + music21)** | **`.lead.musicxml`, `.score.musicxml`, tempo-mapped `.score.mid`** |
-| **Human review** | **`09_review.py` (SVG, no deps)** | **`.review.html`: sections + chords + melody + bass on one timeline** |
+| **Human review** | **`09_review.py` (SVG)** | **Expandable overview in `.player.html` alongside audio playback** |
 | **Player** | **`11_player.py` (dots on staves + `<audio>`)** | **`.player.html`: original audio, per-section key signature, score follows, current note/chord highlighted** |
-| Modulations | per-section key estimation | `song.modulations`, per-segment keys |
+| Modulations | per-section key estimates and local key audit | `song.key_changes` with times, evidence, and direction |
 | Progressions | n-gram mining | repeated progressions with Roman numerals |
 | Evaluation | mir_eval (05_eval.py self-check; **12_eval_set.py external**) | root/majmin/triad/sevenths/mirex |
 
@@ -169,7 +168,7 @@ dedicated score model, and it says so in the part names.
 - Melody and bass are quantized to 16ths on the downbeat grid, with a real tempo
   map; measures are padded to one bar, so it opens correctly in MuseScore/DAW.
 - The melody is single-voice, folded into C3–C6 and octave-corrected; corrected
-  notes are red in `<name>.review.html`.
+  notes are red in the player’s review overview.
 - The `Harmony (generated from symbols)` staff is **generated from chord symbols**,
   not transcribed from audio. It exists so the score is playable, not as evidence.
 - Not transcribed: drums, piano/guitar voicing (which notes, which position),
@@ -187,23 +186,32 @@ not absolute accuracy on commercial recordings.
   "audio/song.wav" --outdir out --transcription-profile detailed
 ```
 
-The standard profile shares four stereo stems between voices, structure, and
-transcription. `detailed` also runs `htdemucs_6s` on the same timeline. It uses
+The default `mix` profile transcribes the original recording. Check the recording
+and any instrument credits before deciding whether to separate it for transcription.
+The beat and section model may use separation internally to extract timing features.
+Choose `--transcription-profile standard` to use four model separation candidates.
+`detailed` also runs `htdemucs_6s` on the same timeline. It uses
 its guitar, piano, and residual accompaniment stems as additional listening
 evidence. The six-source model downloads on first use. Each separation manifest
 records the original file hash, model, sample count, and stem paths.
 
 Review `*.transcription.json` and its per-track MIDI together. `candidates`
 preserves model detections for inspection. `notes` contains the processed note
-events used for MIDI. Guitar and piano labels are model estimates. Check them
+events used for MIDI. Every separation label is a model estimate. Check them
 against the stems and mix, especially where instruments bleed between tracks.
 Open the MusicXML review score for melody, bass, and generated harmony.
 
 ## Editable transcription draft
 
+With MuseScore Studio available, score export pairs each MusicXML file with a
+PDF. Open the PDF from `index.html` for reading, and use the MusicXML link to
+edit. Set `--musescore-bin` when MuseScore is outside its usual install location,
+or use `--skip pdf` with `run_all.py` to skip previews. To preview an existing
+MusicXML without analyzing the audio again, run `scripts/score_pdf.py FILE.musicxml`
+using the same Python interpreter.
+
 Audio analysis also writes `<name>.transcribed.musicxml` from the processed note
-events. Open it in MuseScore to edit the transcribed parts. The draft includes
-each pitched track with notes, preserves overlapping durations as separate
+events. Open it in MuseScore to edit the draft. It preserves overlapping durations as separate
 voices, and ties notes across barlines. It uses a sixteenth-note grid and any
 available matching `*.struct.json` for tempo and meter. Without detected barlines
 it uses a regular grid. The fallback is 120 BPM in 4/4 when timing data is absent.
@@ -214,15 +222,50 @@ PY=.venv39/bin/python
 SCRIPTS=skills/chords-analysis/scripts
 "$PY" "$SCRIPTS/run_all.py" "audio/song.wav" --outdir out --transcription-profile detailed --transcription-mscz
 "$PY" "$SCRIPTS/transcription_score.py" "out/song.transcription.json" --mscz
+"$PY" "$SCRIPTS/transcription_score.py" "out/song.piano.mid" --piano-midi
 ```
 
 The flags above also write `<name>.transcribed.mscz` using an installed MuseScore
 Studio. The first command runs audio analysis. The second reuses an existing
 transcription without loading audio models. The standalone command accepts
 `--struct`, `--bpm`, and `--meter` to supply timing data for older transcriptions.
+`--piano-midi` engraves an existing single-piano MIDI on staves chosen by pitch
+and leaves the performance MIDI available for playback with its pedal events.
 Export refreshes the generated MusicXML. Save edits to a separate file or to
 the MSCZ project. To replace an existing MSCZ deliberately, add
 `--mscz --overwrite-project` to the standalone command.
+
+## Meter and key changes
+
+The harmony map lists meter changes and modulation candidates on the recording
+timeline. The automatic meter pass compares 3/4 and 4/4 runs using the model's
+downbeat activations and keeps the fixed-meter decode when switch evidence is
+weak. A report may also flag isolated bars for review. The section key timeline
+records the old key, the new candidate, and the interval supporting that
+candidate. The local key report separately lists coverage gaps and
+tonicizations.
+
+For other meters or corrected barlines, supply `--meter-map meters.json` to
+`run_all.py` or `01b_structure.py` with one audio file. Example format:
+
+```json
+{
+  "changes": [
+    {"bar": 1, "numerator": 3, "denominator": 4},
+    {"bar": 17, "numerator": 6, "denominator": 8}
+  ]
+}
+```
+
+Bar 1 is the first downbeat, and changes must be in increasing bar order.
+An optional `downbeats` array of increasing times in seconds replaces the
+detected barlines when they need correction. Provide the start times of each
+measure and, when available, the ending barline. Mixed meters carry through
+to the analysis score MIDI and both MusicXML exports. When the tracked quarter
+beats agree with the barlines and meter, the score grid uses those beats for
+alignment. The PDF and MusicXML show an approximate opening tempo and sustained
+changes. The score MIDI and MusicXML carry detailed playback timing. The raw
+note MIDI keeps the original event times. Quantization uses straight subdivisions.
 
 ## Band arrangement and score analysis
 

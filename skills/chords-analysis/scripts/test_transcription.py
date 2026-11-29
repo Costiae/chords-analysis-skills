@@ -11,6 +11,22 @@ transcription = importlib.import_module("01e_transcribe")
 
 
 class TranscriptionTests(unittest.TestCase):
+    def test_default_uses_original_even_when_candidate_cache_exists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            audio = root / "take.wav"
+            audio.write_bytes(b"real source fingerprint")
+            event = {"start": 0.1, "end": 0.5, "midi": 60, "velocity": 0.5}
+            with patch.object(transcription, "cached_separation") as cache, \
+                    patch.object(transcription, "transcribe", return_value=[event]) as predict:
+                self.assertTrue(transcription.process(audio, root, [], 0.5, 0.3, 60))
+            cache.assert_not_called()
+            self.assertEqual(predict.call_args.args[0], audio)
+            result = json.loads((root / "take.transcription.json").read_text())
+            self.assertEqual(result["status"], "mix-only-draft")
+            self.assertEqual(result["stems"]["mix"]["midi"], "take.midi")
+            self.assertEqual([p.name for p in root.glob("*.midi")], ["take.midi"])
+
     def test_format_resets_beat_per_bar_and_ignores_mismatched_transcription(self):
         format_chords = importlib.import_module("02_format")
         with tempfile.TemporaryDirectory() as tmp:

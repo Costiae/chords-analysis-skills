@@ -87,9 +87,8 @@ If setup fails, report the error to the user; do not silently switch engines.
 
 ## Workflow steps
 
-0. **One-shot alternative**: `<PY> -W ignore <skill-dir>/scripts/run_all.py audio/<file> --outdir out` runs every
-   step below in order and prints a per-layer OK/SKIP summary. Use it unless a
-   step needs manual attention.
+0. **One-shot alternative**: `<PY> -W ignore <skill-dir>/scripts/run_all.py audio/<file> --outdir out` analyzes
+   the recording and prints a per-layer OK/SKIP summary. Transcription defaults to the original audio.
 1. **Locate input**: find the audio the user refers to (default scan `audio/` for
    mp3/wav/flac/m4a/ogg/aiff).
 2. **Extract chords** (accuracy-first: ensemble cross-validation by default):
@@ -106,13 +105,15 @@ If setup fails, report the error to the user; do not silently switch engines.
    ```
    <PY> -W ignore <skill-dir>/scripts/01b_structure.py audio/<file> --outdir out
    ```
-   Run 2c first to share its aligned stereo stems. Uses all-in-one-infer
+   Uses all-in-one-infer
    (functional segments: intro/verse/chorus/bridge/outro +
    beats + downbeats + BPM + meter). If unavailable, falls back to madmom beat
    tracking (no segment labels — then say so instead of guessing). Weights are
    fetched from HuggingFace; on blocked networks use `HF_ENDPOINT=https://hf-mirror.com`
    and pre-place the `harmonix-fold*.pth` files in `~/.cache/torch/hub/checkpoints`.
-2c. **Voices: melody + bass** (mode/key evidence and inversions):
+2c. **Optional melody and bass candidates** (mode/key evidence and inversions):
+   Check the arrangement against the original recording and available credits before
+   opting into separation. The model's output labels are candidates for review.
    ```
    <PY> -W ignore <skill-dir>/scripts/01c_voices.py audio/<file> --outdir out \
        [--bass-method auto|basic-pitch|pyin]
@@ -128,7 +129,6 @@ If setup fails, report the error to the user; do not silently switch engines.
      Basic Pitch → octave folding into [C1, G3] → monophonization →
      sub-harmonic repair → chroma self-check. pyin is kept only as the
      degradation path (`--bass-method pyin`, or when basic-pitch is missing).
-   Instrumental tracks simply skip the melody half; bass still runs.
    Read the printed diagnostics and report them if unusual:
    - `octave_folded` / `register_dropped` — notes moved into bass register / discarded
    - `subharmonic` — notes lowered an octave because f0/2 dominated in both
@@ -162,13 +162,16 @@ If setup fails, report the error to the user; do not silently switch engines.
    ```
    <PY> -W ignore <skill-dir>/scripts/01e_transcribe.py audio/<file> --outdir out
    ```
-   Add `--profile detailed` (or `run_all.py --transcription-profile detailed`)
+   Default transcription uses the original audio. Add `--profile detailed`
+   (or `run_all.py --transcription-profile detailed`)
    for six-source guitar and piano candidates. The four-source stems remain
    available for comparison. Compare suspect phrases against the mix and
    separated audio, and report leakage or missing notes as unresolved evidence.
    `candidates` stores estimated notes before filtering. `notes` is the event
    list used to build per-stem and combined MIDI. Matching bass observations
-   from 2c are reused at default thresholds. Treat both profiles as review drafts.
+   from 2c are reused at default thresholds. Treat the outputs as review drafts.
+   For an existing single-piano performance MIDI, use `transcription_score.py`
+   with `--piano-midi` to create the editable piano draft and its PDF preview.
 
 ## Model fetching (shared, mirror-aware)
 
@@ -252,8 +255,10 @@ All remote weights go through `scripts/models.py` + `models/manifest.json`:
    ```
    <PY> -W ignore <skill-dir>/scripts/08_score.py out/<name>.chords.json --outdir out
    ```
-   Reads the real downbeat list and tempo curve from `<name>.struct.json`
-   (`chords.json` only stores the downbeat count), quantizes to 16ths and writes:
+   Reads detected downbeats and beats from `<name>.struct.json`
+   (`chords.json` only stores the downbeat count) and quantizes to 16ths.
+   The printed score shows the approximate opening tempo and sustained changes.
+   MusicXML and score MIDI retain detailed playback timing. It writes:
    - `<name>.lead.musicxml` — melody + chord symbols + rehearsal marks + key changes;
    - `<name>.score.musicxml` — melody + bass + harmony **generated from chord
      symbols** (the part name says `generated`; it is not audio transcription);
@@ -272,7 +277,7 @@ All remote weights go through `scripts/models.py` + `models/manifest.json`:
    browser. Audit against this page before asserting anything about a passage.
 4g. **Audio-following score player** (play the original, score follows):
    ```
-   <PY> -W ignore <skill-dir>/scripts/11_player.py out/<name>.chords.json --outdir out
+   <PY> -W ignore <skill-dir>/scripts/11_player.py out/<name>.chords.json --outdir out --include-review
    ```
    Writes `<name>.player.html` plus a 96k AAC preview in `out/audio/` (ffmpeg;
    falls back to referencing the source file). The page draws the melody and bass
@@ -289,6 +294,7 @@ All remote weights go through `scripts/models.py` + `models/manifest.json`:
    key and ends in another reads "Bb major → A major".
    Horizontal spacing carries timing. This is a readable pitch/timing map, not
    an engraving.
+   The full pipeline embeds the note and drum review in this player.
 4h. **Bundle** (one entry point for humans and agents):
    ```
    <PY> -W ignore <skill-dir>/scripts/10_bundle.py --outdir out
@@ -297,10 +303,10 @@ All remote weights go through `scripts/models.py` + `models/manifest.json`:
    chord/inversion/section/material counts, score checks, and links grouped into
    "open/play", "analysis", "data". It only reads existing JSON — no recompute,
    so it cannot change any accuracy number. Give this path to a human first.
-5. **Analyze / answer**: read `out/<name>.chords.json` (for long songs read `stats`
-   first, then read `chords` in slices as needed), then answer or write a report to
-   `out/<name>.analysis.md` following the "LLM analysis conventions" in
-   `references/schema.md`.
+5. **Analyze / answer**: use the combined `<name>.analysis.md` from `run_all.py`
+   for the meter/key timeline, harmonic map, local key audit, and section materials.
+   Read `<name>.chords.json` for evidence on individual chords. MuseScore Studio
+   renders PDF companions for generated MusicXML files when installed.
 6. **Regression check (optional)**: with a reference annotation,
    ```
    <PY> -W ignore <skill-dir>/scripts/05_eval.py out/<name>.chords.json ref.lab --vocab mirex
@@ -359,7 +365,7 @@ All remote weights go through `scripts/models.py` + `models/manifest.json`:
   The editable transcription draft contains pitched stem candidates. Piano and
   guitar attribution and voicings need verification against the recording.
   The draft omits drum notation and pitch bends. For the melody corrections,
-  point at `<name>.review.html`.
+  point at the expandable review in `<name>.player.html`.
 - **Progressions**: prefer `04_map.py` output (`<name>.map.md`) — it already has
   the bar grid, Roman numerals and mined repeated n-grams. Do not re-derive the
   map by hand from raw chords.

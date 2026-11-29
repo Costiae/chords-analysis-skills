@@ -34,6 +34,11 @@ def main():
     # 和声节奏:每小节/每段和弦更换次数
     struct = doc.get("structure") or {}
     segments = struct.get("segments") or []
+    for change in struct.get("meter_map") or []:
+        print(f"- 拍号 {fmt(change['time'])} · m{change['bar']} · "
+              f"{change['numerator']}/{change['denominator']}")
+    for change in s.get("key_changes") or []:
+        print(f"- 转调候选 {fmt(change['time'])} · {change['from']} → {change['to']}")
     bars = [c.get("bar") for c in chords if c.get("bar")]
     if bars:
         from collections import Counter
@@ -52,7 +57,7 @@ def main():
         print(f"\n## 段落和声节奏(模型分段)")
         for seg in segments:
             seg_chords = [c for c in chords if seg["start"] <= c["start"] < seg["end"]]
-            if not seg_chords:
+            if not seg_chords or all(c["label"] == "N" for c in seg_chords):
                 continue
             dur = seg["end"] - seg["start"]
             # 段内和弦更换次数(连续相同合并后)

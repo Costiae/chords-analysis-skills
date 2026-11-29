@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Step 1e: 分轨转写(扒谱) —— Basic Pitch per-stem -> MIDI + 音符 JSON。
+"""Step 1e: Basic Pitch 转写原音，或按明确选择转写模型分轨候选。
 
-为什么分轨:整混合音的多音高转写精度差;demucs 已给出 vocals/bass/other/drums,
-人声轨近似单旋律、bass 轨近似单低音、other 轨承载和声乐器。分轨转写再合并,
-比一次转写整曲可靠得多,而且天然分声部(可直接当多声部扒谱的骨架)。
+默认直接转写原音。Demucs 的类别是模型候选，不能用来确认配器。
 
 用法:
-  python 01e_transcribe.py <audio> [--outdir out] [--profile standard|detailed]
+  python 01e_transcribe.py <audio> [--outdir out] [--profile mix|standard|detailed]
                             [--stems vocals,bass,other,guitar,piano,mix]
                             [--onset-threshold 0.5] [--frame-threshold 0.3] [--min-note-ms 60]
 
@@ -105,7 +103,7 @@ def voices_bass_notes(outdir: Path, audio: Path, digest, stem):
 
 
 def process(audio: Path, outdir: Path, stems_wanted, onset_thr, frame_thr, min_note_ms,
-            profile="standard"):
+            profile="mix"):
     try:
         import basic_pitch  # noqa: F401
     except Exception as e:
@@ -116,7 +114,8 @@ def process(audio: Path, outdir: Path, stems_wanted, onset_thr, frame_thr, min_n
     import pretty_midi
 
     digest = source_id(audio)
-    base = cached_separation(audio, outdir, digest=digest)
+    use_stems = (profile != "mix" or bool(stems_wanted)) and stems_wanted != ["mix"]
+    base = cached_separation(audio, outdir, digest=digest) if use_stems else None
     stems = {"mix": audio}
     manifests, models = {}, {}
     duration = None
@@ -126,7 +125,7 @@ def process(audio: Path, outdir: Path, stems_wanted, onset_thr, frame_thr, min_n
         duration = info["frames"] / info["sample_rate"]
         manifests["htdemucs"] = manifest.relative_to(outdir).as_posix()
         models.update({s: "htdemucs" for s in stems})
-    if profile == "detailed":
+    if use_stems and profile == "detailed":
         try:
             info, details, manifest = separate_stems(audio, outdir, "htdemucs_6s")
             if info["source_sha256"] != digest or (base and info["frames"] != base[0]["frames"]):
@@ -144,9 +143,10 @@ def process(audio: Path, outdir: Path, stems_wanted, onset_thr, frame_thr, min_n
             errors.append(f"Six-source separation failed: {type(e).__name__}: {e}")
             print(f"[{audio.name}] {errors[-1]}", file=sys.stderr)
     wanted = stems_wanted or [s for s in PROGRAMS if s in stems]
-    if list(stems) == ["mix"]:
+    if not use_stems or (list(stems) == ["mix"] and not stems_wanted):
         wanted = ["mix"]
-        print(f"[{audio.name}] no aligned stems, transcribing the mix", file=sys.stderr)
+        if use_stems:
+            print(f"[{audio.name}] no aligned stems, transcribing the original audio", file=sys.stderr)
     if "mix" in wanted:
         stems["mix"] = audio
     all_notes, candidates = [], []
@@ -177,9 +177,10 @@ def process(audio: Path, outdir: Path, stems_wanted, onset_thr, frame_thr, min_n
                               "note_source": "voices" if reuse_bass else "basic-pitch"}
             if notes:
                 midi = midi_from_notes(notes, stem)
-                midi_dest = outdir / f"{audio.stem}.{stem}.midi"
-                midi.write(str(midi_dest))
-                per_stem[stem]["midi"] = str(midi_dest)
+                if wanted != ["mix"]:
+                    midi_dest = outdir / f"{audio.stem}.{stem}.midi"
+                    midi.write(str(midi_dest))
+                    per_stem[stem]["midi"] = midi_dest.name
                 merged_midi.instruments.extend(midi.instruments)
             all_notes.extend(dict(n, stem=stem) for n in notes)
         except Exception as e:
@@ -191,7 +192,9 @@ def process(audio: Path, outdir: Path, stems_wanted, onset_thr, frame_thr, min_n
     if merged_midi.instruments:
         try:
             merged_midi.write(str(midi_dest))
-            midi_path = str(midi_dest)
+            midi_path = midi_dest.name
+            if wanted == ["mix"]:
+                per_stem["mix"]["midi"] = midi_path
         except Exception as e:
             print(f"  midi write failed: {e}", file=sys.stderr)
             errors.append(f"Could not write merged MIDI: {e}")
@@ -222,7 +225,8 @@ def main():
     ap.add_argument("input")
     ap.add_argument("--outdir", default="out")
     ap.add_argument("--stems", help="逗号分隔，可选 vocals,bass,other,guitar,piano,mix")
-    ap.add_argument("--profile", choices=["standard", "detailed"], default="standard")
+    ap.add_argument("--profile", choices=["mix", "standard", "detailed"], default="mix",
+                    help="mix 转写原音 (默认)；standard 复用四源候选；detailed 启用六源候选")
     ap.add_argument("--onset-threshold", type=float, default=0.5)
     ap.add_argument("--frame-threshold", type=float, default=0.3)
     ap.add_argument("--min-note-ms", type=int, default=60)

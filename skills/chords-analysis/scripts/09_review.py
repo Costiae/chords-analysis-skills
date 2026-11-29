@@ -92,7 +92,23 @@ def drum_onsets(path):
         return []
 
 
-def build_html(chords_doc, voices, materials, struct, px, drums=None):
+REVIEW_CSS = """
+.note-overview{padding:16px;color:#263238;background:white}
+.note-overview h1{font-size:18px;margin:0 0 4px}
+.note-overview .meta{color:#546e7a;font-size:12px;margin-bottom:10px}
+.note-overview .legend span{display:inline-block;margin-right:14px;font-size:12px}
+.note-overview .sw{display:inline-block;width:12px;height:12px;border-radius:2px;vertical-align:-2px;margin-right:4px}
+.note-overview .timeline{overflow-x:auto;border:1px solid #d9e0e4;border-radius:6px;margin:6px 0 14px}
+.note-overview table{border-collapse:collapse;font-size:12px}
+.note-overview th,.note-overview td{border-bottom:1px solid #e0e6e9;padding:5px 10px;text-align:left}
+.note-overview th{background:#fafafa;color:#546e7a;font-weight:600}
+.note-overview .note{color:#546e7a;font-size:12px;line-height:1.6}
+.note-overview .sections{overflow-x:auto}
+.note-overview code{background:#f5f5f5;padding:1px 4px;border-radius:3px}
+"""
+
+
+def build_html(chords_doc, voices, materials, struct, px, drums=None, *, embedded=False):
     song = chords_doc.get("song") or {}
     chords = chords_doc.get("chords") or []
     segs = (chords_doc.get("structure") or {}).get("segments") or []
@@ -246,23 +262,9 @@ def build_html(chords_doc, voices, materials, struct, px, drums=None):
             f"<td>{esc(direction)}</td>"
             f"<td>{esc(m.get('end_chord', '-'))} ({esc(m.get('end_degree', '-'))})</td></tr>")
 
-    body = f"""<!doctype html>
-<html lang="zh"><head><meta charset="utf-8">
-<title>{esc(song.get('title',''))} · 人工核对</title>
-<style>
- body{{font-family:"Segoe UI","Microsoft YaHei",sans-serif;margin:16px;color:#263238}}
- h1{{font-size:18px;margin:0 0 4px}}
- .meta{{color:#607d8b;font-size:12px;margin-bottom:10px}}
- .legend span{{display:inline-block;margin-right:14px;font-size:12px}}
- .sw{{display:inline-block;width:12px;height:12px;border-radius:2px;vertical-align:-2px;margin-right:4px}}
- .wrap{{overflow-x:auto;border:1px solid #eceff1;border-radius:6px;margin-bottom:14px}}
- table{{border-collapse:collapse;font-size:12px}}
- th,td{{border-bottom:1px solid #eceff1;padding:5px 10px;text-align:left}}
- th{{background:#fafafa;color:#546e7a;font-weight:600}}
- .note{{color:#78909c;font-size:12px;line-height:1.6}}
- code{{background:#f5f5f5;padding:1px 4px;border-radius:3px}}
-</style></head><body>
-<h1>{esc(song.get('title',''))} · 人工核对页</h1>
+    heading = "" if embedded else f"<h1>{esc(song.get('title', ''))} · 人工核对页</h1>"
+    content = f"""<div class="note-overview">
+{heading}
 <div class="meta">
  识别层：和弦 {len([c for c in chords if c['label']!='N'])} 个（冲突标橙）·
  旋律 {len(melody)} 音 · 低音 {len(bass)} 音 · 鼓 onset {len(drums or [])} 个（仅参考）·
@@ -277,18 +279,39 @@ def build_html(chords_doc, voices, materials, struct, px, drums=None):
  <span><i class="sw" style="background:#6d4c41"></i>鼓 onset 低频</span>
  <span><i class="sw" style="background:#ef6c00"></i>鼓 onset 高频</span>
 </div>
-<div class="wrap">{svg}</div>
-<table>
+<div class="timeline" tabindex="0" aria-label="和弦、音符与鼓点时间轴">{svg}</div>
+<div class="sections"><table>
 <thead><tr><th>段</th><th>时间</th><th>材料</th><th>段级调</th><th>旋律走向</th><th>收束</th></tr></thead>
-<tbody>{''.join(rows)}</tbody></table>
+<tbody>{''.join(rows)}</tbody></table></div>
 <p class="note">
  读法：和弦冲突（橙）优先人工复核；旋律红条是被八度折返修正的音，若听觉上不对，说明该处
  八度判定错了；低音是转位（斜杠和弦）的唯一依据。<br>
  本页只画识别结果，不画由和弦符号生成的和声声部（那部分在 <code>.score.musicxml</code> 里，
  已在声部名标注 generated）。
 </p>
-</body></html>"""
-    return body
+</div>"""
+    if embedded:
+        return content
+    return f"""<!doctype html>
+<html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc(song.get('title',''))} · 人工核对</title>
+<style>body{{font-family:"Segoe UI","Microsoft YaHei",sans-serif;margin:0}}{REVIEW_CSS}</style>
+</head><body>{content}</body></html>"""
+
+
+def load_review_drums(voices, voices_dir, outdir, name, explicit=None):
+    drums_path = Path(explicit) if explicit else None
+    if drums_path is None and voices.get("separation"):
+        from separation import read_separation
+
+        separation = read_separation(voices_dir / voices["separation"])
+        if separation:
+            drums_path = separation[1]["drums"]
+    if drums_path is None:
+        candidates = (outdir / ".stems" / f"{name}.44k" / "drums.wav",
+                      outdir / ".stems" / name / "drums.wav")
+        drums_path = next((p for p in candidates if p.is_file()), None)
+    return drum_onsets(drums_path) if drums_path else []
 
 
 def main():
@@ -299,6 +322,7 @@ def main():
     ap = argparse.ArgumentParser(description="human review page")
     ap.add_argument("chords", help="out/<name>.chords.json")
     ap.add_argument("--voices", default=None)
+    ap.add_argument("--no-voices", action="store_true", help="忽略自动发现的分轨候选")
     ap.add_argument("--materials", default=None)
     ap.add_argument("--struct", default=None)
     ap.add_argument("--outdir", default="out")
@@ -319,27 +343,15 @@ def main():
     sp = side(".struct.json", args.struct)
 
     doc = json.loads(src.read_text(encoding="utf-8"))
-    voices = json.loads(vp.read_text(encoding="utf-8")) if vp.exists() else {}
+    use_voices = args.voices or not args.no_voices
+    voices = json.loads(vp.read_text(encoding="utf-8")) if use_voices and vp.exists() else {}
     mats = json.loads(mp.read_text(encoding="utf-8")) if mp.exists() else {}
     struct = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else {}
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     name = src.name.replace(".chords.json", "")
 
-    drums_path = Path(args.drums) if args.drums else None
-    if drums_path is None and voices.get("separation"):
-        from separation import read_separation
-
-        separation = read_separation(vp.parent / voices["separation"])
-        if separation:
-            drums_path = separation[1]["drums"]
-    if drums_path is None:
-        for cand in (outdir / ".stems" / f"{name}.44k" / "drums.wav",
-                     outdir / ".stems" / name / "drums.wav"):
-            if cand.exists():
-                drums_path = cand
-                break
-    drums = drum_onsets(drums_path) if drums_path else []
+    drums = load_review_drums(voices, vp.parent, outdir, name, args.drums) if use_voices or args.drums else []
 
     page = build_html(doc, voices, mats, struct, args.px, drums=drums)
     out = outdir / f"{name}.review.html"
