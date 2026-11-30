@@ -91,7 +91,7 @@ audio/xxx.flac
   ├─ 01b_structure.py          segments, beats, downbeats, BPM, meter, tempo curve from shared stems
   ├─ 01d_quality.py            template quality refinement (skipped when BTC active)
   ├─ 01e_transcribe.py         Basic Pitch on original audio → MIDI + note events
-  │  transcription_score.py   note events → editable MusicXML + PDF preview
+  │  transcription_score.py   note events → editable MusicXML + printable and playable score
   ▼
 out/xxx.struct.json / xxx.voices.json / xxx.quality.json / xxx.transcription.json
   │  scripts/02_format.py      fuse into chords-v1: bar/beat/section/bass per chord,
@@ -108,7 +108,7 @@ out/xxx.chords.json  ★ authoritative + xxx.lab (MIREX)
   │  scripts/11_player.py     audio-following score and expandable note/drum review
   │  scripts/10_bundle.py     out/index.html — one entry point linking every artifact
   ▼
-out/index.html · xxx.analysis.md · xxx.player.html · xxx.{lead,score,transcribed}.{musicxml,pdf}
+out/index.html · xxx.analysis.md · xxx.player.html · xxx.{lead,score,transcribed}.{musicxml,pdf,sheet.html}
 ```
 
 ## What a complete analysis covers
@@ -165,8 +165,8 @@ PY scripts/12_eval_set.py pop909 --dir .cache/eval/pop909 --songs 001,002,003 \
 The export is a **review score**: it is built from the analysis, not from a
 dedicated score model, and it says so in the part names.
 
-- Melody and bass are quantized to 16ths on the downbeat grid, with a real tempo
-  map; measures are padded to one bar, so it opens correctly in MuseScore/DAW.
+- Melody and bass use a sixteenth-note grid with eighth-note triplets where both
+  internal thirds of a beat have onset evidence. The score retains its tempo map.
 - The melody is single-voice, folded into C3–C6 and octave-corrected; corrected
   notes are red in the player’s review overview.
 - The `Harmony (generated from symbols)` staff is **generated from chord symbols**,
@@ -203,16 +203,59 @@ Open the MusicXML review score for melody, bass, and generated harmony.
 
 ## Editable transcription draft
 
-With MuseScore Studio available, score export pairs each MusicXML file with a
-PDF. Open the PDF from `index.html` for reading, and use the MusicXML link to
-edit. Set `--musescore-bin` when MuseScore is outside its usual install location,
-or use `--skip pdf` with `run_all.py` to skip previews. To preview an existing
-MusicXML without analyzing the audio again, run `scripts/score_pdf.py FILE.musicxml`
-using the same Python interpreter.
+Open any five-line score from `index.html`. Click a measure to seek, then switch
+between the original recording and that score's MIDI at the same musical position.
+Playback follows the measure and highlights sounding notes. The lead-sheet MIDI
+plays the engraved melody. The transcription MIDI plays the quantized notes as
+engraved. Each score also has a printable PDF and
+editable MusicXML. Use `--skip pdf` with `run_all.py` to omit PDF exports.
+
+The transcription player also offers performance MIDI on the recording's time
+axis. The pipeline refines this MIDI before deriving the transcription score and
+lead melody. For a single mix or piano track, rhythm snapping compares detected
+notes with acoustic attacks and locally measured quarter beats. A repeating
+late offbeat can use the last triplet subdivision. Nearby straight slots remain
+available, and the source onset can move by at most 30 ms. A carried release is
+shortened when a new chord and grouped endings near a pedal release support
+clearing a stack of carried seconds. The rule looks for three pitches linked by
+semitone or whole-tone intervals in the same staff and selects supported releases
+with the fewest additional changes it can find.
+
+The `.rhythm.struct.json` file contains the shared beat grid and a per-note audit
+on the recording's time axis. The one-shot pipeline supplies it to both score
+exports. Reuse it as `--struct` alongside a generated `--performance-midi` in a
+standalone export. Use `--skip rhythm-snap` in `run_all.py` or
+`--no-rhythm-snap` in `transcription_score.py` to reproduce detector timing.
+The rhythm review compares audible upper-line motifs across the recording,
+including transposed repeats. Two matching occurrences can confirm a triplet
+slot when the surrounding attacks support it independently in both passages.
+The `motif_recurrence` audit records how many corresponding attacks were found,
+their timing disagreements before and after refinement, and possible pitch
+and release differences. To apply motif review to an existing
+`--performance-midi`, add `--review-motifs`.
+For piano MIDI with sustain events, add `--release-reference SECOND.transcription.json`
+to refine releases using an independent transcription of the same recording.
+The reference release has to land at a corroborating acoustic attack on the
+shared grid, during the pedal hold. This also allows a supported cut between
+beats where an old note creates a stack of seconds. The edited MIDI retains the
+original attacks and control events. Its `.rhythm.struct.json` records the release edits.
+
+Both scores include the detected chord symbols, section labels, and key candidates.
+To use manual MIDI corrections, pass `--performance-midi FILE.mid` to
+`transcription_score.py` and `08_score.py`. Keep the reviewed file on the original
+MIDI timeline so its performance times still align with the recording.
+
+To render an existing score, use `scripts/score_sheet.py FILE.musicxml` with an
+optional `--midi` and aligned `--audio`. `--audio-start` sets the first barline's
+time in the recording when it starts after an introduction or pickup.
+For layout-only work, pass the existing notation MIDI with `--midi`. The renderer
+checks the pitch, onset, and release of every note against it before writing the
+HTML and PDF. Use `--midi-start-q` for MIDI-only pickup padding, for example `5/3`.
 
 Audio analysis also writes `<name>.transcribed.musicxml` from the processed note
 events. Open it in MuseScore to edit the draft. It preserves overlapping durations as separate
-voices, and ties notes across barlines. It uses a sixteenth-note grid and any
+voices, and ties notes across barlines. It uses a sixteenth-note grid with detected
+eighth-note triplets and any
 available matching `*.struct.json` for tempo and meter. Without detected barlines
 it uses a regular grid. The fallback is 120 BPM in 4/4 when timing data is absent.
 Drums and pitch bends stay outside this pitched-note draft.
@@ -227,10 +270,20 @@ SCRIPTS=skills/chords-analysis/scripts
 
 The flags above also write `<name>.transcribed.mscz` using an installed MuseScore
 Studio. The first command runs audio analysis. The second reuses an existing
-transcription without loading audio models. The standalone command accepts
+transcription and can use its source recording for rhythm snapping. The standalone command accepts
 `--struct`, `--bpm`, and `--meter` to supply timing data for older transcriptions.
+For a checked pickup, add `pickup` to the structure JSON. Its `start` is in
+recording seconds, `quarter_length` gives the notated length as a number or a
+fraction such as `"4/3"`, and optional `beats` lists the intervening quarter
+beats in recording seconds. The first entry in `downbeats` starts measure 1.
+Use `reviewed_triplet_beats` to list verified quarter-beat start times in
+recording seconds when a repeated long-short figure supports a late triplet offbeat.
 `--piano-midi` engraves an existing single-piano MIDI on staves chosen by pitch
 and leaves the performance MIDI available for playback with its pedal events.
+Use `--piano-layout` with a single-track piano transcription JSON to get the
+same grand staff while retaining the recording's chord symbols and playback alignment.
+Both piano layouts assign middle C and above to the right hand and lower pitches
+to the left hand. Each staff uses one voice, with individual ties in overlapping chords.
 Export refreshes the generated MusicXML. Save edits to a separate file or to
 the MSCZ project. To replace an existing MSCZ deliberately, add
 `--mscz --overwrite-project` to the standalone command.
@@ -263,9 +316,9 @@ detected barlines when they need correction. Provide the start times of each
 measure and, when available, the ending barline. Mixed meters carry through
 to the analysis score MIDI and both MusicXML exports. When the tracked quarter
 beats agree with the barlines and meter, the score grid uses those beats for
-alignment. The PDF and MusicXML show an approximate opening tempo and sustained
-changes. The score MIDI and MusicXML carry detailed playback timing. The raw
-note MIDI keeps the original event times. Quantization uses straight subdivisions.
+alignment. The score MIDI and MusicXML use steady tempos between sustained
+tempo changes. The player follows the measured beat grid in original-recording
+mode. The raw note MIDI keeps the original event times.
 
 ## Band arrangement and score analysis
 

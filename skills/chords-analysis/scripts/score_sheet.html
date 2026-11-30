@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$title</title>
+<style>
+  :root { color-scheme: light; --ink: #172529; --accent: #076656; --line: #cbd7d2; --muted: #53645f; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #edf1ee; color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
+  header { position: sticky; top: 0; z-index: 1; background: #f8fbf9; border-bottom: 1px solid var(--line); }
+  .toolbar { max-width: 950px; margin: auto; padding: 12px 18px; }
+  .heading, .transport, nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+  .heading { justify-content: space-between; margin-bottom: 8px; }
+  h1 { margin: 0; font-size: clamp(17px, 3vw, 23px); font-weight: 660; }
+  nav a { color: var(--accent); font-size: 13px; text-underline-offset: 3px; }
+  button { border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; background: #fff; color: inherit; font: inherit; cursor: pointer; }
+  button:disabled { cursor: default; opacity: .45; }
+  button[aria-pressed="true"] { color: var(--accent); background: #e1f1ea; border-color: #91c0b0; }
+  #play { min-width: 68px; background: var(--accent); color: #fff; border-color: var(--accent); }
+  button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .modes { display: flex; gap: 4px; }
+  #position { flex: 1 1 130px; min-width: 70px; accent-color: var(--accent); }
+  output { color: var(--muted); font-variant-numeric: tabular-nums; }
+  #status { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+  #status:empty { display: none; }
+  main { max-width: 950px; margin: 16px auto 48px; padding: 0 8px; }
+  .score-page { background: #fff; margin: 0 0 12px; border: 1px solid var(--line); }
+  .score-page > svg { display: block; width: 100%; height: auto; }
+  .measure.playable { cursor: pointer; scroll-margin-block: 130px 24px; }
+  .measure:focus-visible { outline: 2px solid #91c0b0; }
+  .measure-target { fill: transparent; }
+  .score-shade { fill: #d9efe5; pointer-events: none; }
+  .score-cursor { fill: #076656; pointer-events: none; }
+  .playing-note { color: var(--accent); fill: var(--accent); stroke: var(--accent); }
+  @media (max-width: 560px) { .toolbar { padding: 8px 10px; } .transport { gap: 6px; } main { padding: 0 3px; } }
+  @media print {
+    body { background: #fff; }
+    header { position: static; border: 0; }
+    nav, .transport, #status, .score-shade, .score-cursor { display: none; }
+    main { margin: 0; padding: 0; }
+    .score-page { margin: 0; border: 0; break-inside: avoid; break-after: page; }
+    .score-page:last-child { break-after: auto; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="toolbar">
+    <div class="heading"><h1>$title</h1><nav aria-label="下载">$links</nav></div>
+    <div class="transport">
+      <button id="play" type="button" disabled>播放</button>
+      <div class="modes" role="group" aria-label="播放来源">
+        <button type="button" data-mode="original" aria-pressed="false" disabled>原曲</button>
+        $performance_button
+        <button type="button" data-mode="midi" aria-pressed="false" disabled>$midi_label</button>
+      </div>
+      <input id="position" type="range" min="0" value="0" step="0.01" aria-label="谱面位置" disabled>
+      <output id="time">0:00.0</output>
+      <output id="bar"></output>
+    </div>
+    <p id="status" role="status"></p>
+  </div>
+</header>
+<main aria-label="五线谱">$pages</main>
+<script type="application/json" id="score-data">$data</script>
+<script>
+  const data = JSON.parse(document.querySelector('#score-data').textContent);
+  const play = document.querySelector('#play');
+  const slider = document.querySelector('#position');
+  const time = document.querySelector('#time');
+  const bar = document.querySelector('#bar');
+  const status = document.querySelector('#status');
+  const modeButtons = [...document.querySelectorAll('[data-mode]')];
+  const tracks = Object.fromEntries(Object.entries(data.tracks).map(([mode, track]) => {
+    const audio = new Audio();
+    audio.preload = 'metadata';
+    audio.src = track.url;
+    return [mode, { ...track, audio }];
+  }));
+  let mode = tracks.original ? 'original' : tracks.performance ? 'performance' : tracks.midi ? 'midi' : null;
+  let active = tracks[mode];
+  let activeMeasure = null;
+  let noteIndex = -2;
+  let activeNotes = [];
+  let frame = 0;
+  let position = 0;
+
+  const measures = [];
+  const noteChanges = [];
+  const sounding = new Set();
+  for (const event of data.timing) {
+    const element = event.measureOn && document.getElementById(event.measureOn);
+    if (element) measures.push({element, q: event.qstamp});
+    if (!event.on && !event.off) continue;
+    for (const id of event.off || []) sounding.delete(id);
+    for (const id of event.on || []) sounding.add(id);
+    noteChanges.push({q: event.qstamp, ids: [...sounding]});
+  }
+  const end = data.timing.at(-1).qstamp;
+  slider.max = end;
+  const svgNamespace = 'http://www.w3.org/2000/svg';
+  const shade = document.createElementNS(svgNamespace, 'rect');
+  shade.classList.add('score-shade');
+  const cursor = document.createElementNS(svgNamespace, 'rect');
+  cursor.classList.add('score-cursor');
+
+  function previousIndex(items, value, key) {
+    let lo = 0;
+    let hi = items.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (key(items[mid]) <= value + 1e-7) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo - 1;
+  }
+
+  function convert(track, value, from) {
+    const points = track.map;
+    const to = 1 - from;
+    const index = Math.max(0, Math.min(points.length - 2, previousIndex(points, value, point => point[from])));
+    const [left, right] = points.slice(index, index + 2);
+    const fraction = (value - left[from]) / (right[from] - left[from]);
+    return left[to] + Math.max(0, Math.min(1, fraction)) * (right[to] - left[to]);
+  }
+
+  function clock(seconds) {
+    const tenths = Math.floor(seconds * 10);
+    return Math.floor(tenths / 600) + ':' + String(Math.floor(tenths / 10) % 60).padStart(2, '0') + '.' + tenths % 10;
+  }
+
+  function update(follow = false) {
+    if (!active) return;
+    const seconds = active.audio.currentTime;
+    position = convert(active, seconds, 1);
+    slider.value = position;
+    time.value = clock(seconds);
+    const measureIndex = previousIndex(measures, position, measure => measure.q);
+    const measure = measures[measureIndex];
+    if (measure && measure !== activeMeasure) {
+      shade.remove();
+      cursor.remove();
+      activeMeasure = measure;
+      const {x, y, width, height} = measure.box;
+      for (const [key, value] of Object.entries({x, y: y - 38, width, height: height + 76})) shade.setAttribute(key, value);
+      shade.setAttribute('rx', '35');
+      measure.element.prepend(shade);
+      cursor.setAttribute('y', y - 38);
+      cursor.setAttribute('height', height + 76);
+      cursor.setAttribute('width', '18');
+      measure.element.append(cursor);
+      bar.value = measure.label;
+      if (follow) measure.element.scrollIntoView({block: 'nearest', inline: 'nearest'});
+    }
+    if (measure) {
+      const next = measures[measureIndex + 1]?.q ?? end;
+      const fraction = next > measure.q ? (position - measure.q) / (next - measure.q) : 0;
+      cursor.setAttribute('x', measure.box.x + measure.box.width * fraction);
+    }
+    const index = previousIndex(noteChanges, position, entry => entry.q);
+    if (index !== noteIndex) {
+      for (const element of activeNotes) element.classList.remove('playing-note');
+      activeNotes = (noteChanges[index]?.ids || []).map(id => document.getElementById(id)).filter(Boolean);
+      for (const element of activeNotes) element.classList.add('playing-note');
+      noteIndex = index;
+    }
+  }
+
+  function seek(q) {
+    if (!active) return;
+    const seconds = Math.max(0, convert(active, q, 0));
+    active.audio.currentTime = Math.min(seconds, active.audio.duration || seconds);
+    update(true);
+  }
+
+  function animate() {
+    update(true);
+    if (!active.audio.paused) frame = requestAnimationFrame(animate);
+  }
+
+  function setPlaying() {
+    play.textContent = active.audio.paused ? '播放' : '暂停';
+    cancelAnimationFrame(frame);
+    if (!active.audio.paused) frame = requestAnimationFrame(animate);
+  }
+
+  function start() {
+    if (active.audio.ended) seek(0);
+    active.audio.play().catch(error => { status.textContent = '无法播放音频。' + error.message; });
+  }
+
+  function selectMode(next) {
+    if (!tracks[next] || next === mode) return;
+    const previous = active;
+    const q = convert(previous, previous.audio.currentTime, 1);
+    const playing = !previous.audio.paused;
+    previous.audio.pause();
+    mode = next;
+    active = tracks[next];
+    updateControls();
+    seek(q);
+    if (playing) start();
+  }
+
+  function updateControls() {
+    for (const button of modeButtons) button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
+    const ready = active && active.audio.readyState >= 1 && !active.audio.error;
+    play.disabled = !ready;
+    slider.disabled = !ready;
+    if (active) setPlaying();
+    status.textContent = !active ? '没有可播放的音轨。' : active.audio.error ? '音频加载失败。' :
+      !tracks.original ? '此谱未附原曲。' : !tracks.midi ? '此谱没有可发声的 MIDI 音符。' : '';
+    status.title = active?.audio.error?.message || '';
+  }
+
+  for (const [key, track] of Object.entries(tracks)) {
+    track.audio.addEventListener('loadedmetadata', () => {
+      modeButtons.find(button => button.dataset.mode === key).disabled = false;
+      if (track === active) { updateControls(); seek(position); }
+    });
+    for (const event of ['play', 'pause', 'ended']) {
+      track.audio.addEventListener(event, () => { if (track === active) setPlaying(); });
+    }
+    track.audio.addEventListener('seeked', () => { if (track === active) update(true); });
+    track.audio.addEventListener('error', () => { if (track === active) updateControls(); });
+  }
+  measures.forEach((measure, index) => {
+    const number = measure.element.dataset.n || index + 1;
+    measure.label = number === '0' ? '弱起小节' : '第 ' + number + ' 小节';
+    if (!active) return;
+    measure.box = measure.element.getBBox();
+    const hitArea = document.createElementNS(svgNamespace, 'rect');
+    hitArea.classList.add('measure-target');
+    for (const key of ['x', 'y', 'width', 'height']) hitArea.setAttribute(key, measure.box[key]);
+    measure.element.prepend(hitArea);
+    measure.element.classList.add('playable');
+    measure.element.setAttribute('tabindex', '0');
+    measure.element.setAttribute('role', 'button');
+    measure.element.setAttribute('aria-label', '跳至' + measure.label);
+    measure.element.addEventListener('click', () => seek(measure.q));
+    measure.element.addEventListener('keydown', event => {
+      if (event.key === 'Enter') seek(measure.q);
+    });
+  });
+  modeButtons.forEach(button => button.addEventListener('click', () => selectMode(button.dataset.mode)));
+  play.addEventListener('click', () => { if (active.audio.paused) start(); else active.audio.pause(); });
+  slider.addEventListener('input', () => seek(Number(slider.value)));
+  document.addEventListener('keydown', event => {
+    if (event.code !== 'Space' || play.disabled || event.target.closest('button, input, a')) return;
+    event.preventDefault();
+    play.click();
+  });
+  updateControls();
+</script>
+</body>
+</html>

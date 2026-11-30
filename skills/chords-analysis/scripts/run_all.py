@@ -23,6 +23,8 @@
 import argparse, json, os, subprocess, sys
 from pathlib import Path
 
+from performance_midi import PERFORMANCE_SUFFIX
+from rhythm_snap import RHYTHM_STRUCT_SUFFIX
 from score_analysis import PRINTED_SCORE_EXTENSIONS, SCORE_EXTENSIONS
 from transcription_score import TRANSCRIPTION_SUFFIX
 
@@ -88,10 +90,14 @@ def score_export_options(args, skip):
     return options
 
 
-def export_transcription(path, args, skip):
+def export_transcription(path, args, skip, audio=None):
     command = [str(SCRIPTS / "transcription_score.py"), str(path), "--outdir", args.outdir]
+    if audio:
+        command.extend(["--audio", str(audio)])
     if args.transcription_mscz:
         command.append("--mscz")
+    if "rhythm-snap" in skip:
+        command.append("--no-rhythm-snap")
     return run("transcription score", command + score_export_options(args, skip))
 
 
@@ -100,7 +106,7 @@ def main():
     ap.add_argument("input")
     ap.add_argument("--outdir", default="out")
     ap.add_argument("--skip", default="",
-                    help="逗号分隔,可含 stems/transcribe/transcription-score/quality/map/keys/materials/score/pdf/review/player/bundle")
+                    help="逗号分隔,可含 stems/transcribe/rhythm-snap/transcription-score/quality/map/keys/materials/score/pdf/review/player/bundle")
     ap.add_argument("--extended-harmony", action="store_true",
                     help="即使 BTC 生效也跑 01d 的扩展语汇(9/11/13/变化音)")
     ap.add_argument("--transcription-profile", choices=["mix", "standard", "detailed"], default="mix",
@@ -111,7 +117,7 @@ def main():
     ap.add_argument("--meter-map", type=Path, help="单个音频的 JSON 手动拍号表")
     ap.add_argument("--prepare-band", action="store_true",
                     help="分析音频后生成五件乐队编配所需的候选证据，并运行详细分轨")
-    ap.add_argument("--score-audio", type=Path, help="用于小节对齐的谱面对应录音")
+    ap.add_argument("--score-audio", type=Path, help="用于既有谱面或转写的对应录音")
     ap.add_argument("--omr-bin", type=Path, help="识别 PDF 或图片谱面的 Audiveris 可执行文件")
     args = ap.parse_args()
     skip = {s.strip() for s in args.skip.split(",") if s.strip()}
@@ -124,7 +130,7 @@ def main():
     if args.meter_map and not args.meter_map.is_file():
         ap.error(f"meter map not found: {args.meter_map}")
     if source.is_file() and source.name.endswith(TRANSCRIPTION_SUFFIX):
-        sys.exit(0 if export_transcription(source, args, skip) else 2)
+        sys.exit(0 if export_transcription(source, args, skip, args.score_audio) else 2)
     if source.is_file() and source.suffix.lower() in SCORE_EXTENSIONS | PRINTED_SCORE_EXTENSIONS:
         options = [str(SCRIPTS / "score_workbench.py"), str(source), "--outdir", args.outdir]
         if args.score_audio:
@@ -183,8 +189,6 @@ def main():
             # A partial run can still write usable notes from successful stems.
             if transcription.is_file() and transcription.stat().st_mtime_ns != previous:
                 updated_transcription = transcription
-                if "transcription-score" not in skip:
-                    layers["transcription_score"] = export_transcription(transcription, args, skip)
 
         fmt_cmd = [str(SCRIPTS / "02_format.py"), str(raw), "--outdir", args.outdir, *voice_opts]
         if updated_transcription:
@@ -205,7 +209,7 @@ def main():
         if "keys" not in skip:
             layers["local_keys"] = run("06_local_keys", [
                 str(SCRIPTS / "06_local_keys.py"), str(chords_path), "--outdir", args.outdir,
-                *json_only, *voice_opts])
+                *json_only])
         if "materials" not in skip:
             layers["materials"] = run("07_sections", [
                 str(SCRIPTS / "07_sections.py"), str(chords_path), "--outdir", args.outdir,
@@ -218,10 +222,18 @@ def main():
             if layers.get("materials"):
                 report += ["--materials", str(chords_path.with_name(f"{stem}.materials.json"))]
             layers["analysis"] = run("combined analysis report", report)
+        if updated_transcription and "transcription-score" not in skip:
+            layers["transcription_score"] = export_transcription(updated_transcription, args, skip, audio)
         if "score" not in skip:
+            transcription_opts = (["--transcription", str(updated_transcription)]
+                                  if updated_transcription else ["--no-transcription"])
+            if layers.get("transcription_score"):
+                transcription_opts += ["--performance-midi", str(Path(args.outdir) / f"{stem}{PERFORMANCE_SUFFIX}"),
+                                       "--struct", str(Path(args.outdir) / f"{stem}{RHYTHM_STRUCT_SUFFIX}")]
             layers["score"] = run("08_score (MusicXML)", [
                 str(SCRIPTS / "08_score.py"), str(chords_path), "--outdir", args.outdir,
-                *voice_opts, *score_export_options(args, skip)])
+                "--audio", str(audio),
+                *voice_opts, *transcription_opts, *score_export_options(args, skip)])
             if layers["score"]:
                 score = Path(args.outdir) / f"{stem}.score.musicxml"
                 layers["score_analysis"] = run("score analysis", [

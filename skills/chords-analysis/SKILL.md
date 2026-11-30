@@ -256,13 +256,30 @@ All remote weights go through `scripts/models.py` + `models/manifest.json`:
    <PY> -W ignore <skill-dir>/scripts/08_score.py out/<name>.chords.json --outdir out
    ```
    Reads detected downbeats and beats from `<name>.struct.json`
-   (`chords.json` only stores the downbeat count) and quantizes to 16ths.
-   The printed score shows the approximate opening tempo and sustained changes.
-   MusicXML and score MIDI retain detailed playback timing. It writes:
+   (`chords.json` only stores the downbeat count) and quantizes to sixteenths
+   with eighth-note triplets where both internal thirds have onset evidence.
+   MusicXML and score MIDI use a steady tempo within each sustained tempo region.
+   The sheet player follows the measured beat grid in original-recording mode.
+   It writes:
    - `<name>.lead.musicxml` — melody + chord symbols + rehearsal marks + key changes;
    - `<name>.score.musicxml` — melody + bass + harmony **generated from chord
      symbols** (the part name says `generated`; it is not audio transcription);
-   - `<name>.score.mid` — with tempo map and time signature, importable into a DAW.
+   - `<name>.lead.mid` and `<name>.score.mid` — with tempo maps and time signatures.
+   Score exports also write `.sheet.html` with engraved notation and `.pdf` for
+   printing. Use the sheet pages to click a bar and switch between the original
+   recording and the corresponding score MIDI without losing the score position.
+   The lead-sheet MIDI plays the engraved melody. Chord symbols guide the reader.
+   The transcription and piano draft exports provide the same sheet and PDF.
+   The transcription player also compares the original with `.performance.mid`,
+   which uses the recording time axis. For a single mix or piano track the
+   pipeline uses independent acoustic attacks, measured beats, and recurring
+   subdivisions to refine that MIDI before selecting a melody. Check
+   `.rhythm.struct.json` for triplet beat positions and individual timing edits.
+   Use `--skip rhythm-snap` to retain detector timing. Both score exporters take
+   `--performance-midi` and `--struct` to reuse the same MIDI and beat grid.
+   If the melody stem is unavailable, the lead sheet uses a melody candidate from
+   the matching note transcription. With no usable melody notes, deliver the
+   harmonic map and analysis score.
    Measures are padded to exactly one bar; the score starts at the first downbeat
    (audio before it is not notated). Melody is folded into C3–C6 and octave-
    corrected. Requires `music21` (8.3.0 is the last release supporting Python
@@ -305,8 +322,8 @@ All remote weights go through `scripts/models.py` + `models/manifest.json`:
    so it cannot change any accuracy number. Give this path to a human first.
 5. **Analyze / answer**: use the combined `<name>.analysis.md` from `run_all.py`
    for the meter/key timeline, harmonic map, local key audit, and section materials.
-   Read `<name>.chords.json` for evidence on individual chords. MuseScore Studio
-   renders PDF companions for generated MusicXML files when installed.
+   Read `<name>.chords.json` for evidence on individual chords. Link the engraved
+   sheet and PDF companions from `index.html` when delivering a score.
 6. **Regression check (optional)**: with a reference annotation,
    ```
    <PY> -W ignore <skill-dir>/scripts/05_eval.py out/<name>.chords.json ref.lab --vocab mirex

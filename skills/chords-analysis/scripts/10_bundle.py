@@ -32,6 +32,7 @@ ARTIFACTS = [
     ("score.musicxml", "和声分析示意谱", "旋律与低音候选、生成和声", 2),
     ("score.mid", "带速度表的 MIDI", "可导入 DAW,小节对齐", 1),
     ("transcribed.musicxml", "转写草稿", "可编辑的原音转写音符", 1),
+    ("performance.mid", "原时值 MIDI", "录音时轴上的转写，可在 DAW 核对和修订", 1),
     ("transcribed.mscz", "转写工程 (MuseScore)", "原生 MSCZ，可在 MuseScore 中改谱", 1),
     ("piano.musicxml", "钢琴转写谱", "整段录音的钢琴转写，上下谱表按音区排版", 1),
     ("piano.mid", "钢琴转写 MIDI", "候选音符的原始起止时间和踏板", 1),
@@ -43,6 +44,7 @@ ARTIFACTS = [
     ("chords.json", "标准数据", "chords-v1(权威)", 3),
     ("voices.json", "分轨候选数据", "模型推定的旋律、低音与诊断", 3),
     ("transcription.json", "转写事件", "候选音符与 MIDI 路径", 3),
+    ("rhythm.struct.json", "节奏吸附记录", "共享拍点、三连音位置和逐音改动", 3),
     ("score-analysis.json", "谱面数值化", "按小节和声部的音符、时值与记谱信息", 3),
     ("composition.json", "作曲分析数据", "古典、爵士与现代和声的谱面证据", 3),
     ("score-review.html", "作曲分析与复核", "分小节查看观察项和修订音高", 2),
@@ -77,6 +79,7 @@ def collect(outdir: Path):
         ch = doc.get("chords") or []
         st = doc.get("structure") or {}
         score = load(outdir / f"{name}.score.json")
+        score_checks = score.get("checks") or {}
         mats = load(outdir / f"{name}.materials.json")
         loc = load(outdir / f"{name}.localkeys.json")
 
@@ -97,6 +100,7 @@ def collect(outdir: Path):
                 continue
             if ((combined and suffix in ("map.md", "localkeys.md", "materials.md"))
                     or (has_review and suffix == "review.html")
+                    or (suffix == "lead.musicxml" and score_checks.get("melody_used") == 0)
                     or (piano.is_file() and suffix == "piano-preview.mp3")
                     or (suffix == "voices.json" and not has_voices)
                     or (suffix in ("transcribed.musicxml", "transcribed.mscz", "transcription.json", "midi")
@@ -105,12 +109,22 @@ def collect(outdir: Path):
             if stem_candidates and suffix in ("transcribed.musicxml", "transcribed.mscz"):
                 label = "模型分轨候选谱" if suffix == "transcribed.musicxml" else "模型分轨候选工程"
                 desc = "按模型候选输出排谱，配器待核对"
-            if suffix == "score.musicxml" and not has_voices:
+            if suffix == "lead.musicxml" and (score_checks.get("melody_source") or "").startswith("transcription-"):
+                desc = "转写音符提取的旋律候选及和弦标记"
+            if suffix == "score.musicxml" and not has_voices and not score_checks.get("melody_used"):
                 desc = "由和弦符号生成的和声示意"
             entry = {"suffix": suffix, "label": label, "desc": desc, "prio": prio, "name": p.name}
             if p.suffix == ".musicxml":
                 pdf = p.with_suffix(".pdf")
-                if pdf.is_file() and pdf.stat().st_mtime_ns >= p.stat().st_mtime_ns:
+                sheet = p.with_suffix(".sheet.html")
+                stamp = p.stat().st_mtime_ns
+                if sheet.is_file() and sheet.stat().st_mtime_ns >= stamp:
+                    entry.update(name=sheet.name, label=f"{label} · 五线谱",
+                                 desc=f"{desc}。点击小节并切换原曲与 MIDI 对照。",
+                                 secondary=p.name, secondary_label="编辑 MusicXML")
+                    if pdf.is_file() and pdf.stat().st_mtime_ns >= stamp:
+                        entry["pdf"] = pdf.name
+                elif pdf.is_file() and pdf.stat().st_mtime_ns >= stamp:
                     entry.update(name=pdf.name, label=f"{label} · PDF",
                                  secondary=p.name, secondary_label="编辑 MusicXML")
             elif suffix == "player.html" and has_review:
@@ -150,6 +164,8 @@ def collect(outdir: Path):
 def render(tracks, title, outdir):
     def link(entry):
         primary = f'<a href="{esc(quote(entry["name"]))}">{esc(entry["label"])}</a>'
+        if "pdf" in entry:
+            primary += f' <a class="secondary" href="{esc(quote(entry["pdf"]))}">PDF</a>'
         if "secondary" not in entry:
             return primary
         secondary = f'<a class="secondary" href="{esc(quote(entry["secondary"]))}">{esc(entry["secondary_label"])}</a>'
@@ -242,8 +258,7 @@ def render(tracks, title, outdir):
 </style></head><body>
 <h1>{esc(title)}</h1>
 <div class="lead">
- 查看谱面用 PDF，改谱用同一行的 MusicXML。跟随播放页可展开音符与鼓点核对图。
- 转写谱中的音符仍需对照原音核验。
+ 打开五线谱可以点击小节定位，并切换原曲或 MIDI。每份谱也可下载 PDF 和编辑用 MusicXML。
 </div>
 {''.join(cards)}
 <p class="foot">由 10_bundle.py 生成 · 只读已有 JSON，不改变任何分析结果</p>

@@ -24,30 +24,22 @@
                      [--outdir out] [--no-harmony-part]
 """
 import argparse
+from fractions import Fraction
 import json
+import math
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from score_grid import Grid, QUANT, tempo_marks
+from performance_midi import check_score_midi, read_performance_notes, write_note_midi
+from score_context import (QUALITY_TO_M21, add_harmony_context, add_key_context, key_positions,
+                           split_label, write_score_xml)
+from score_grid import Grid, QUANT, insert_tied_duration, tempo_marks
+from transcription_score import TRANSCRIPTION_SUFFIX, time_grid
 
 MELODY_RANGE = (48, 84)   # C3..C6,人声/主旋律的合理音域
 BASS_RANGE = (23, 60)     # B0..C4(五弦贝斯低 B 也保留)
 HARMONY_RANGE = (48, 72)  # 生成和声的排列音域(C3..C5)
-
-QUALITY_TO_M21 = {
-    "maj": "", "min": "m", "dim": "dim", "aug": "aug",
-    "maj7": "maj7", "min7": "m7", "7": "7", "hdim7": "m7b5", "dim7": "dim7",
-    "sus2": "sus2", "sus4": "sus4", "6": "6", "min6": "m6", "maj6": "6",
-    "minmaj7": "mMaj7",
-    # 扩展语汇(music21 figure 写法)
-    "9": "9", "maj9": "maj7add9", "min9": "m9",
-    "11": "11", "min11": "m11",
-    "13": "13", "maj13": "maj7add13", "min13": "m13",
-    "7b9": "7b9", "7#9": "7#9", "7#11": "7#11", "7b13": "7b13",
-    "7b5": "7b5", "7#5": "7#5", "aug7": "aug7",
-    "maj7#11": "maj7#11", "maj7#5": "maj7#5",
-    "add9": "add9", "madd9": "madd9", "6/9": "6add9", "7sus4": "7sus4",
-}
 
 M21_EXT_INTERVALS = {
     "9": [0, 4, 7, 10, 2], "maj9": [0, 4, 7, 11, 2], "min9": [0, 3, 7, 10, 2],
@@ -74,47 +66,6 @@ def pc_of(name):
     return v % 12
 
 
-def split_label(label):
-    """'Bb:maj7/F' -> ('Bb','maj7','F');'F:6/9' -> ('F','6/9',None)。"""
-    body, bass = (label, None)
-    if "/" in label:
-        cand_body, cand_bass = label.rsplit("/", 1)
-        if len(cand_bass) in (1, 2) and cand_bass[0] in "ABCDEFG" and all(
-                ch in "#b♯♭" for ch in cand_bass[1:]):
-            body, bass = cand_body, cand_bass
-    root, qual = body.split(":", 1) if ":" in body else (body, "maj")
-    return root, qual, bass
-
-
-def simple_label(label):
-    """扩展和弦的降级写法:13 -> 7,m9 -> m7,maj9 -> maj7,供排版库解析失败时回退。"""
-    root, qual, bass = split_label(label)
-    if qual.startswith("min") or qual == "madd9":
-        q2 = "min7" if qual in ("min9", "min11", "min13") else "min"
-    elif qual.startswith("maj") or qual in ("add9", "6/9"):
-        q2 = "maj7" if qual in ("maj9", "maj13", "maj7#11", "maj7#5") else "maj"
-    elif qual in ("9", "11", "13", "7b9", "7#9", "7#11", "7b13",
-                  "7b5", "7#5", "aug7"):
-        q2 = "7"
-    elif qual == "7sus4":
-        q2 = "sus4"
-    else:
-        q2 = "maj"
-    return f"{root}:{q2}" + (f"/{bass}" if bass else "")
-
-
-def to_m21_symbol(label):
-    """'Bb:maj7/F' -> 'B-maj7/F'。music21 用 '-' 表示降号根音。"""
-    root, qual, bass = split_label(label)
-    def m21_root(name):
-        return name.replace("♭", "b").replace("♯", "#").replace("b", "-")
-    suffix = QUALITY_TO_M21.get(qual, "")
-    fig = f"{m21_root(root)}{suffix}"
-    if bass:
-        fig += "/" + m21_root(bass)
-    return fig
-
-
 # ---------------------------------------------------------------- 音高清理
 
 def fold_into(midi, lo, hi):
@@ -125,13 +76,68 @@ def fold_into(midi, lo, hi):
     return midi
 
 
-def clean_notes(notes, lo, hi, grid, mono=True, continuity=True):
+def transcription_melody(document, source_sha256):
+    """Find an upper-line candidate in notes belonging to the same recording."""
+    if document.get("schema") != "transcription-v1":
+        return {}
+    digest = document.get("source_sha256")
+    if source_sha256 and digest and source_sha256 != digest:
+        print("Ignored melody candidate from a different recording", file=sys.stderr)
+        return {}
+
+    tracks = {}
+    for event in document.get("notes") or []:
+        start, end, pitch = (event.get(k) for k in ("start", "end", "midi"))
+        velocity = event.get("velocity", 1.0)
+        if (type(pitch) is int and 0 <= pitch <= 127
+                and all(isinstance(v, (int, float)) and math.isfinite(v) for v in (start, end, velocity))
+                and 0 <= start < end):
+            tracks.setdefault(event.get("stem", "mix"), []).append(
+                {"start": start, "end": end, "midi": pitch, "velocity": velocity})
+    for stem in ("vocals", "mix", "piano", "guitar", "other"):
+        events = tracks.get(stem, [])
+        if stem == "vocals":
+            notes = events
+        else:
+            notes = upper_line(events)
+        if notes:
+            return {"notes": notes, "rhythm_notes": events, "source": f"transcription-{stem}"}
+    return {}
+
+
+def upper_line(events):
+    """Select upper attacks while rejecting weak octave duplicates and inner notes."""
+    groups = []
+    for note in sorted(events, key=lambda event: event["start"]):
+        if not groups or note["start"] - groups[-1][0]["start"] > 0.045:
+            groups.append([])
+        groups[-1].append(note)
+
+    line = []
+    for group in groups:
+        strongest = max(note["velocity"] for note in group)
+        candidates = (note for note in group if note["midi"] >= 60
+                      and note["velocity"] >= max(0.35, 0.6 * strongest)
+                      and note["end"] - note["start"] >= 0.06)
+        for note in sorted(candidates, key=lambda event: (event["midi"], event["velocity"]), reverse=True):
+            if any(lower["midi"] < note["midi"]
+                   and (note["midi"] - lower["midi"]) % 12 == 0
+                   and note["velocity"] < lower["velocity"] * 0.8 for lower in group):
+                continue
+            if line and note["midi"] < line[-1]["midi"] and note["start"] + 0.07 < line[-1]["end"]:
+                continue
+            line.append(note)
+            break
+    return line
+
+
+def clean_notes(notes, lo, hi, grid, mono=True, continuity=True, triplets=()):
     """音域折返 + 八度连续性修正 + 单声部化 + 量化。"""
     items = []
     for n in notes:
         m = fold_into(int(n["midi"]), lo, hi)
         items.append({"start": float(n["start"]), "end": float(n["end"]),
-                      "midi": m, "orig": int(n["midi"])})
+                      "midi": m, "orig": int(n["midi"]), "velocity": n.get("velocity")})
     items.sort(key=lambda n: (n["start"], -n["midi"]))
 
     # 八度连续性:相邻音跳超过一个八度时,尝试把当前音移 ±12 靠近前一个。
@@ -160,15 +166,13 @@ def clean_notes(notes, lo, hi, grid, mono=True, continuity=True):
     # 量化
     q = []
     for n in items:
-        s = grid.quant(n["start"])
-        e = grid.quant(n["end"])
-        if s is None or e is None:
+        span = grid.note_span(n["start"], n["end"], triplets)
+        if span is None:
             continue
-        if e - s < 1.0 / QUANT:
-            e = s + 1.0 / QUANT
+        s, e = span
         if grid.bar_of(s) >= grid.bars:
             continue
-        q.append({"pos": s, "end": e, "midi": n["midi"], "orig": n["orig"]})
+        q.append({"pos": s, "end": e, "midi": n["midi"], "orig": n["orig"], "velocity": n["velocity"]})
     q.sort(key=lambda n: n["pos"])
     # 量化后可能有两音落到同一格(0.24s 与 0.26s 都变成 0.25),重叠会让
     # MusicXML 的小节长度超界(同一 voice 里时值相加)。量化后再单声部化一次。
@@ -177,7 +181,7 @@ def clean_notes(notes, lo, hi, grid, mono=True, continuity=True):
         for n in q:
             if fixed and n["pos"] < fixed[-1]["end"] - 1e-9:
                 fixed[-1]["end"] = n["pos"]
-                if fixed[-1]["end"] - fixed[-1]["pos"] < 1.0 / QUANT - 1e-9:
+                if fixed[-1]["end"] <= fixed[-1]["pos"]:
                     fixed.pop()
             fixed.append(n)
         q = fixed
@@ -218,40 +222,61 @@ def chord_pitches(label, lo, hi):
 
 # ---------------------------------------------------------------- 写谱
 
-def build_score(doc, voices, materials, struct=None, with_harmony=True, stats=None):
-    from music21 import (stream, note, chord, meter, key, harmony,
-                         clef, tie, pitch, expressions, metadata)
-    RehearsalMark = expressions.RehearsalMark
+def build_score(doc, voices, materials, struct=None, with_harmony=True, stats=None,
+                transcription=None, timing=None, midi_first=False):
+    from music21 import chord, clef, metadata, meter, note, stream
 
     st = struct or doc.get("structure") or {}
-    segs = (doc.get("structure") or {}).get("segments") or []
     song = doc.get("song") or {}
     chords = [c for c in (doc.get("chords") or []) if c["label"] != "N"]
     if not chords:
         return None
     end_time = max(c["end"] for c in doc["chords"])
-    grid = Grid(st.get("downbeats") or [], st.get("meter"), end_time,
-                bpm=st.get("bpm"), meter_map=st.get("meter_map"), beats=st.get("beats"))
+    downbeats = st.get("downbeats")
+    downbeats = downbeats if isinstance(downbeats, list) else []
+    grid = Grid(downbeats, st.get("meter"), end_time,
+                bpm=st.get("bpm"), meter_map=st.get("meter_map"), beats=st.get("beats"),
+                reviewed_triplet_beats=st.get("reviewed_triplet_beats") or ())
+    beat_times = st.get("beats")
+    structure = {**st, "downbeats": downbeats,
+                 "beats": beat_times if isinstance(beat_times, list) else []}
+    if midi_first or structure.get("pickup"):
+        grid = time_grid(structure, end_time, 120, 4)
 
-    # 调号(全曲)与段落调性
-    initial = next((s["key"] for s in segs if s.get("key_source") == "estimated" and s.get("key")), None)
-    key_str = initial or song.get("key") or "C major"
-    def m21_key(ks):
-        root, mode = ks.split(" ", 1)
-        return key.Key(root.replace("♭", "-").replace("b", "-"), mode)
-
-    melody_notes = ((voices.get("melody") or {}).get("notes") or [])
+    voice_melody = voices.get("melody") or {}
+    melody_notes = voice_melody.get("notes") or []
     bass_notes = ((voices.get("bass") or {}).get("notes") or [])
-    melody = clean_notes(melody_notes, *MELODY_RANGE, grid)
-    bass = clean_notes(bass_notes, *BASS_RANGE, grid, continuity=False)
+    melody_triplets = grid.triplet_beats(melody_notes)
+    melody = clean_notes(melody_notes, *MELODY_RANGE, grid, triplets=melody_triplets)
+    melody_source = (voice_melody.get("source") or "voices") if melody else None
+    melody_from_midi = False
+    if (not melody or midi_first) and transcription:
+        candidate = transcription_melody(transcription, song.get("source_sha256"))
+        if candidate:
+            melody_notes = candidate["notes"]
+            melody_source = candidate["source"]
+            if downbeats and min(n["start"] for n in melody_notes) < grid.start:
+                grid = time_grid(structure, end_time, 120, 4)
+            melody_triplets = grid.triplet_beats(candidate["rhythm_notes"])
+            melody = clean_notes(melody_notes, 0, 127, grid, continuity=False, triplets=melody_triplets)
+            melody_from_midi = midi_first and bool(melody)
+    bass_triplets = grid.triplet_beats(bass_notes)
+    bass = clean_notes(bass_notes, *BASS_RANGE, grid, continuity=False, triplets=bass_triplets)
     required = [n["end"] for n in melody + bass]
     if with_harmony:
         for c in chords:
-            start = grid.quant(c["start"])
+            start = grid.quant(max(c["start"], grid.start) if grid.pickup_padding else c["start"])
             if start is not None:
-                required.append(max(start + 1 / QUANT, grid.quant(c["end"])))
+                end = grid.quant(c["end"])
+                if end is not None:
+                    required.append(max(start + Fraction(1, grid.subdivisions(math.floor(start))), end))
     if required:
         grid.ensure_position(max(required))
+    if timing is not None:
+        timing["audio_map"] = grid.recording_timeline(grid.bars)
+        timing["midi_start_q"] = grid.pickup_padding
+        timing["grid"] = grid
+        timing["notes"] = []
 
     if stats is not None:
         stats.update({
@@ -259,6 +284,9 @@ def build_score(doc, voices, materials, struct=None, with_harmony=True, stats=No
             "grid_start_sec": round(grid.start, 3),
             "melody_input": len(melody_notes),
             "melody_used": len(melody),
+            "melody_source": melody_source if melody else None,
+            "melody_from_performance_midi": melody_from_midi,
+            "melody_triplet_beats": sorted(melody_triplets),
             "melody_dropped": len(melody_notes) - len(melody),
             "melody_octave_fixed": sum(1 for n in melody if n["midi"] != n["orig"]),
             "bass_input": len(bass_notes),
@@ -279,10 +307,13 @@ def build_score(doc, voices, materials, struct=None, with_harmony=True, stats=No
         p.insert(0, clef_obj)
         if program is not None:
             from music21 import instrument
-            p.insert(0, instrument.instrumentFromMidiProgram(program))
+            sound = instrument.instrumentFromMidiProgram(program)
+            sound.partName = name
+            p.insert(0, sound)
         return p
 
-    mel_part = new_part("Melody (auto)", clef.TrebleClef())
+    mel_part = new_part("Melody candidate" if (melody_source or "").startswith("transcription-")
+                        else "Melody (auto)", clef.TrebleClef(), 0)
     bass_part = new_part("Bass (auto)", clef.BassClef(), 33)
     parts = [mel_part, bass_part]
 
@@ -290,90 +321,51 @@ def build_score(doc, voices, materials, struct=None, with_harmony=True, stats=No
     def make_measures():
         ms = []
         for k, (n, d) in enumerate(grid.signatures):
-            m = stream.Measure(number=k + 1)
+            m = stream.Measure(number=k if grid.pickup_padding else k + 1)
+            if not k:
+                m.paddingLeft = grid.pickup_padding
             if not k or grid.signatures[k] != grid.signatures[k - 1]:
                 m.insert(0, meter.TimeSignature(f"{n}/{d}"))
             ms.append(m)
-        try:
-            ms[0].insert(0, m21_key(key_str))
-        except Exception:
-            pass
         return ms
 
     mel_measures = make_measures()
     bass_measures = make_measures()
 
-    # 段落调性变化 + 排练号
-    mat_by_start = {}
-    if materials:
-        for s in materials.get("segments") or []:
-            mat_by_start[round(s["start"], 2)] = s
-
-    for seg in segs:
-        pos = grid.quant(seg["start"])
-        if pos is None:
-            continue
-        bar = grid.bar_of(pos)
-        off = max(0.0, pos - grid.positions[bar])
-        label = seg.get("label") or seg.get("name") or ""
-        mat = mat_by_start.get(round(seg["start"], 2), {}).get("material")
-        text = f"{label}{f' ({mat})' if mat else ''}"
-        for ms in (mel_measures, bass_measures):
-            ms[bar].insert(off, RehearsalMark(text))
-
     # --- 音符落谱(跨小节拆分 + 连音线)
-    def add_pitched(measures, items, is_chord=None):
+    def add_pitched(measures, items, stem, is_chord=None, triplets=()):
         for it in items:
             s, e = it["pos"], it["end"]
             first = True
             while s < e - 1e-9:
                 bar = grid.bar_of(s)
-                bar_end = grid.positions[bar + 1]
+                bar_end = Fraction(grid.positions[bar + 1])
                 seg_end = min(e, bar_end)
-                off = s - grid.positions[bar]
+                off = s - Fraction(grid.positions[bar])
                 ql = seg_end - s
                 if ql <= 1e-9:
                     break
                 n = (is_chord(it) if is_chord else note.Note(it["midi"]))
                 n.quarterLength = ql
+                if first and timing is not None:
+                    timing["notes"].extend({
+                        "start": s, "end": e, "midi": p.midi, "stem": stem,
+                        "velocity": it["velocity"] if it.get("velocity") is not None else 0.7,
+                    } for p in n.pitches)
+                if it.get("velocity") is not None:
+                    n.volume.velocity = max(1, min(127, round(127 * it["velocity"])))
                 if is_chord is None and it["midi"] != it["orig"]:
                     n.style.color = "#c0392b"     # 红=被八度修正
-                if seg_end < e - 1e-9:
-                    n.tie = tie.Tie("start" if first else "continue")
-                elif not first:
-                    n.tie = tie.Tie("stop")
-                measures[bar].insert(off, n)
+                insert_tied_duration(measures[bar], off, n, incoming=not first,
+                                     outgoing=seg_end < e - 1e-9,
+                                     triplet_offsets=grid.triplets_in_bar(bar, triplets))
                 s = seg_end
                 first = False
 
-    add_pitched(mel_measures, melody)
-    add_pitched(bass_measures, bass)
+    add_pitched(mel_measures, melody, "melody", triplets=melody_triplets)
+    add_pitched(bass_measures, bass, "bass", triplets=bass_triplets)
 
-    # --- 和弦符号(挂到旋律谱上)
-    seen = set()
-    for c in chords:
-        pos = grid.quant(c["start"])
-        if pos is None:
-            continue
-        key_pt = (round(pos, 4), c["label"])
-        if key_pt in seen:
-            continue
-        seen.add(key_pt)
-        bar = grid.bar_of(pos)
-        off = max(0.0, pos - grid.positions[bar])
-        try:
-            cs = None
-            for fig in dict.fromkeys([to_m21_symbol(c["label"]),
-                                      to_m21_symbol(simple_label(c["label"]))]):
-                try:
-                    cs = harmony.ChordSymbol(fig)
-                    break
-                except Exception:
-                    continue
-            if cs is not None:
-                mel_measures[bar].insert(off, cs)
-        except Exception:
-            continue
+    add_harmony_context(mel_measures, grid, doc, materials)
 
     for measure, marks in zip(mel_measures, tempo_marks(grid, grid.bars)):
         for offset, mark in marks:
@@ -381,52 +373,51 @@ def build_score(doc, voices, materials, struct=None, with_harmony=True, stats=No
 
     # --- 生成的和声声部
     if with_harmony:
-        harm_part = new_part("Harmony (generated from symbols)", clef.TrebleClef())
+        harm_part = new_part("Harmony (generated from symbols)", clef.TrebleClef(), 1)
         parts.append(harm_part)
         h_measures = make_measures()
         items = []
         for c in chords:
-            s = grid.quant(c["start"])
-            if s is None:
+            s = grid.quant(max(c["start"], grid.start) if grid.pickup_padding else c["start"])
+            end = grid.quant(c["end"])
+            if s is None or end is None:
                 continue
-            e = max(s + 1.0 / QUANT, grid.quant(c["end"]))
+            e = max(s + Fraction(1, grid.subdivisions(math.floor(s))), end)
             if items and s < items[-1]["end"] - 1e-9:
                 items[-1]["end"] = s
                 if items[-1]["end"] - items[-1]["pos"] < 1.0 / QUANT - 1e-9:
                     items.pop()
             items.append({"pos": s, "end": e, "label": c["label"]})
-        add_pitched(h_measures, items,
+        add_pitched(h_measures, items, "harmony",
                     is_chord=lambda it: chord.Chord(chord_pitches(it["label"], *HARMONY_RANGE)))
 
     measure_sets = [mel_measures, bass_measures] + ([h_measures] if with_harmony else [])
-    if "key_changes" in song:
-        key_changes = [(e["time"], e["to"]) for e in song["key_changes"]]
-    else:
-        key_changes = [(s["start"], s["key"]) for s in segs if s.get("key")]
-    previous_key = key_str
-    for time, change in key_changes:
-        pos = grid.quant(time)
-        if pos is None:
-            continue
-        if change != previous_key:
-            bar = grid.bar_of(pos)
-            off = pos - grid.positions[bar]
-            for ms in measure_sets:
-                ms[bar].insert(off, m21_key(change))
-            previous_key = change
+    keys = key_positions(doc, grid, grid.bars)
+    for index, measures in enumerate(measure_sets):
+        add_key_context(measures, grid, keys, show_text=index == 0)
 
     for part, ms in zip(parts, measure_sets):
         for bar, m in enumerate(ms):
-            part.insert(grid.positions[bar], m)
+            part.insert(grid.positions[bar] - grid.pickup_padding, m)
 
-    # 收敛到总长度:空小节补全休止(否则 MusicXML 会出现 0 长度小节)
-    for ms in measure_sets:
+    # Fill gaps on the same exact beat grid as the notes.
+    rhythms = [melody_triplets, bass_triplets] + ([()] if with_harmony else [])
+    for ms, triplets in zip(measure_sets, rhythms):
         for bar, m in enumerate(ms):
-            length = grid.bar_quarters(bar)
-            m.makeRests(fillGaps=True, inPlace=True)
-            if m.highestTime < length - 1e-6:
-                m.insert(max(0.0, m.highestTime),
-                         note.Rest(quarterLength=length - m.highestTime))
+            offsets = grid.triplets_in_bar(bar, triplets)
+            cursor = Fraction(0)
+            for item in list(m.notesAndRests):
+                if item.quarterLength <= 0:
+                    continue
+                start = Fraction(item.offset)
+                if start > cursor:
+                    insert_tied_duration(m, cursor, note.Rest(quarterLength=start - cursor),
+                                         triplet_offsets=offsets)
+                cursor = max(cursor, start + Fraction(item.quarterLength))
+            end = grid.bar_quarters(bar)
+            if cursor < end:
+                insert_tied_duration(m, cursor, note.Rest(quarterLength=end - cursor),
+                                     triplet_offsets=offsets)
     score.insert(0, parts[0])
     for p in parts[1:]:
         score.insert(0, p)
@@ -442,9 +433,14 @@ def main():
     ap.add_argument("chords", help="out/<name>.chords.json")
     ap.add_argument("--voices", default=None)
     ap.add_argument("--no-voices", action="store_true", help="忽略自动发现的分轨候选")
+    transcription_args = ap.add_mutually_exclusive_group()
+    transcription_args.add_argument("--transcription", type=Path, help="音符转写 JSON，用作旋律候选")
+    transcription_args.add_argument("--no-transcription", action="store_true", help="不使用音符转写候选")
+    ap.add_argument("--performance-midi", type=Path, help="从同一录音的经核对 MIDI 提取旋律")
     ap.add_argument("--materials", default=None)
     ap.add_argument("--struct", default=None, help="out/<name>.struct.json (downbeats list)")
     ap.add_argument("--outdir", default="out")
+    ap.add_argument("--audio", type=Path, help="Original recording for the score player")
     ap.add_argument("--no-harmony-part", action="store_true")
     ap.add_argument("--no-pdf", action="store_true", help="Skip the PDF previews")
     ap.add_argument("--musescore-bin", help="MuseScore Studio executable for PDF previews")
@@ -463,16 +459,21 @@ def main():
     doc = json.loads(src.read_text(encoding="utf-8"))
     use_voices = (args.voices or not args.no_voices) and voices_p.exists()
     voices = json.loads(voices_p.read_text(encoding="utf-8")) if use_voices else {}
+    name = src.name.removesuffix(".chords.json")
+    transcription_path = args.transcription or src.with_name(f"{name}{TRANSCRIPTION_SUFFIX}")
+    transcription = None
+    if not args.no_transcription and (args.transcription or transcription_path.is_file()):
+        transcription = json.loads(transcription_path.read_text(encoding="utf-8-sig"))
     mats = json.loads(mat_p.read_text(encoding="utf-8")) if mat_p.exists() else {}
     struct = json.loads(struct_p.read_text(encoding="utf-8")) if struct_p.exists() else {}
     # chords.json 里的 downbeats 只是数量;真正的下拍时间序列在 struct.json
     merged = dict(doc.get("structure") or {})
-    for k in ("downbeats", "beats", "tempo_curve", "tempo_range", "bpm", "meter", "meter_map"):
+    for k in ("downbeats", "beats", "tempo_curve", "tempo_range", "bpm", "meter", "meter_map",
+              "pickup", "reviewed_triplet_beats"):
         if k in struct:
             merged[k] = struct[k]
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
-    name = src.name.replace(".chords.json", "")
 
     try:
         import music21  # noqa: F401
@@ -482,38 +483,61 @@ def main():
 
     try:
         score_stats = {}
+        timing = {}
+        if args.performance_midi:
+            if not transcription:
+                ap.error("--performance-midi requires the matching transcription JSON")
+            grid = time_grid(struct, 0, 120, 4, engrave_pickup=False)
+            transcription = read_performance_notes(args.performance_midi, transcription, grid.start)
         score = build_score(doc, voices, mats, struct=merged,
                             with_harmony=not args.no_harmony_part,
-                            stats=score_stats)
+                            stats=score_stats, transcription=transcription, timing=timing,
+                            midi_first=bool(args.performance_midi))
     except Exception as e:
         import traceback
         traceback.print_exc()
         print(f"score build failed: {e}", file=sys.stderr)
         sys.exit(1)
 
-    lead = score
     lead_path = outdir / f"{name}.lead.musicxml"
     full_path = outdir / f"{name}.score.musicxml"
     mid_path = outdir / f"{name}.score.mid"
+    lead_mid_path = outdir / f"{name}.lead.mid"
     xml_files = []
 
-    # 功能谱:只保留旋律声部(带和弦符号)
-    try:
-        from music21 import metadata, stream
-        lead = stream.Score()
-        title = doc.get("song", {}).get("title") or name
-        lead.metadata = metadata.Metadata(title=f"{title} (功能谱)")
-        lead.metadata.addContributor(metadata.Contributor(name="chords-analysis", role="arranger"))
-        lead.insert(0, score.parts[0])
-        lead.write("musicxml", fp=str(lead_path))
-        xml_files.append(lead_path)
-    except Exception as e:
-        print(f"lead export failed: {e}", file=sys.stderr)
+    lead_caption = ("功能谱 · 旋律候选" if (score_stats.get("melody_source") or "").startswith("transcription-")
+                    else "功能谱")
+    grid = timing["grid"]
+
+    def export_notation_pair(notation, xml_path, midi_path, notes):
+        with TemporaryDirectory(dir=outdir) as work:
+            xml = Path(work) / xml_path.name
+            midi = Path(work) / midi_path.name
+            write_score_xml(notation, xml, grid.pickup_padding)
+            write_note_midi(midi, notes, grid, doc, score_bars=grid.bars)
+            check_score_midi(xml, midi, grid.pickup_padding)
+            xml.replace(xml_path)
+            midi.replace(midi_path)
+
+    if score_stats.get("melody_used"):
+        try:
+            from music21 import metadata, stream
+            lead = stream.Score()
+            title = doc.get("song", {}).get("title") or name
+            lead.metadata = metadata.Metadata(title=f"{title} ({lead_caption})")
+            lead.metadata.addContributor(metadata.Contributor(name="chords-analysis", role="arranger"))
+            lead.insert(0, score.parts[0])
+            export_notation_pair(lead, lead_path, lead_mid_path,
+                                 [n for n in timing["notes"] if n["stem"] == "melody"])
+            xml_files.append(lead_path)
+        except Exception as e:
+            print(f"lead export failed: {e}", file=sys.stderr)
+    else:
+        print(f"[{name}] 功能谱跳过，缺少可记谱的旋律音符", file=sys.stderr)
 
     try:
-        score.write("musicxml", fp=str(full_path))
+        export_notation_pair(score, full_path, mid_path, timing["notes"])
         xml_files.append(full_path)
-        score.write("midi", fp=str(mid_path))
     except Exception as e:
         print(f"score export failed: {e}", file=sys.stderr)
         sys.exit(1)
@@ -523,31 +547,44 @@ def main():
     lengths = []
     for p in score.parts:
         for m in p.getElementsByClass("Measure"):
-            lengths.append(round(m.highestTime, 4))
+            lengths.append(round(float(m.highestTime), 4))
     if lengths:
         score_stats["measure_len_min"] = min(lengths)
         score_stats["measure_len_max"] = max(lengths)
         score_stats["measures_uniform"] = (max(lengths) - min(lengths)) < 1e-6
         score_stats["measures_match_meter"] = all(
-            abs(m.highestTime - m.barDuration.quarterLength) < 1e-6
+            abs(m.highestTime + m.paddingLeft - m.barDuration.quarterLength) < 1e-6
             for p in score.parts for m in p.getElementsByClass("Measure"))
     summary = {
         "schema": "score-v1",
         "bars": score_stats["bars"],
         "meter": st.get("meter"),
         "meter_map": st.get("meter_map") or [],
-        "quantization": f"1/{QUANT * 4} note ({QUANT}/quarter)",
+        "quantization": f"1/{QUANT * 4} notes with detected eighth-note triplets",
         "parts": [p.partName for p in score.parts],
         "checks": score_stats,
         "files": [str(path) for path in (*xml_files, mid_path)],
     }
-    if not args.no_pdf:
-        from score_pdf import previews
-        summary["files"].extend(str(path) for path in previews(xml_files, args.musescore_bin))
+    from score_sheet import export_previews
+
+    original = args.audio or Path(doc.get("song", {}).get("source_file") or "")
+    original = original if original.is_file() else None
+    for xml, midi, caption in ((lead_path, lead_mid_path, lead_caption),
+                               (full_path, mid_path, "和声分析示意谱")):
+        if xml not in xml_files:
+            continue
+        files = export_previews(xml, midi=midi if midi.is_file() else None,
+                                audio=original, audio_map=timing["audio_map"], midi_start_q=timing["midi_start_q"],
+                                title=f"{name} · {caption}", recording_name=name,
+                                pdf=not args.no_pdf, musescore_bin=args.musescore_bin)
+        summary["files"].extend(str(path) for path in files)
+    if lead_path in xml_files:
+        summary["files"].append(str(lead_mid_path))
     (outdir / f"{name}.score.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"[{name}] {summary['bars']} bars, parts={summary['parts']}")
-    print(f"  -> {lead_path}")
+    if lead_path in xml_files:
+        print(f"  -> {lead_path}")
     print(f"  -> {full_path}")
     print(f"  -> {mid_path}")
 
