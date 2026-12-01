@@ -1,0 +1,66 @@
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import instrumentation
+import run_all
+
+
+class InstrumentationTest(unittest.TestCase):
+    def report(self, scores):
+        evidence, ensemble, profile = instrumentation.infer_ensemble(
+            [{"scores": sample} for sample in scores])
+        return {"status": "analyzed", "ensemble": ensemble,
+                "recommended_profile": profile, "families": evidence}
+
+    def test_selects_solo_and_mixed_profiles_from_repeated_family_evidence(self):
+        piano = self.report([{"piano": .63, "guitar": .1}] * 10)
+        self.assertEqual(instrumentation.select_profile(piano)["profile"], "mix")
+        self.assertTrue(instrumentation.select_profile(piano)["piano_solo"])
+        guitar_band = self.report([{"guitar": .74, "drums": .63, "bass": .55}] * 10)
+        self.assertEqual(instrumentation.select_profile(guitar_band)["separation_models"],
+                         ["htdemucs", "htdemucs_6s"])
+        vocal_band = self.report([{"vocals": .74, "drums": .63, "bass": .55}] * 10)
+        self.assertEqual(instrumentation.select_profile(vocal_band)["profile"], "standard")
+        self.assertEqual(instrumentation.select_profile(guitar_band, skip_stems=True)["profile"], "mix")
+
+    def test_uncertain_and_unavailable_evidence_never_enables_piano_layout(self):
+        uncertain = self.report([{"piano": .23, "guitar": .15}] * 10)
+        selected = instrumentation.select_profile(uncertain)
+        self.assertEqual(selected["profile"], "detailed")
+        self.assertFalse(selected["piano_solo"])
+        fallback = {"ensemble": "uncertain", "recommended_profile": "mix", "families": []}
+        self.assertFalse(instrumentation.select_profile(fallback)["piano_solo"])
+
+    def test_audio_entrypoint_runs_instrumentation_before_separation(self):
+        band = self.report([{"guitar": .74, "drums": .63}] * 10)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            audio = root / "band.wav"
+            audio.touch()
+            calls = []
+
+            def inspect(source):
+                self.assertEqual(source, audio)
+                calls.append(("instrumentation", []))
+                return band
+
+            def run(label, args):
+                calls.append((label, args))
+                return True
+
+            with patch.object(run_all, "analyze_instrumentation", side_effect=inspect),                     patch.object(run_all, "run", side_effect=run),                     patch.object(sys, "argv", ["run_all.py", str(audio), "--outdir", directory]):
+                run_all.main()
+            self.assertEqual(calls[0][0], "instrumentation")
+            self.assertGreater(next(i for i, (label, _) in enumerate(calls) if "stem candidates" in label), 0)
+            transcription = next(args for label, args in calls if "basic-pitch" in label)
+            self.assertEqual(transcription[transcription.index("--profile") + 1], "detailed")
+            report = json.loads((root / "band.instrumentation.json").read_text())
+            self.assertEqual(report["routing"]["stems"], list(instrumentation.DETAILED_STEMS))
+
+
+if __name__ == "__main__":
+    unittest.main()

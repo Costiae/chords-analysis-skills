@@ -5,6 +5,7 @@
   python run_all.py <audio文件或目录> [--outdir out] [--skip stems,transcribe,quality]
 
 步骤顺序:
+  instrumentation 配器候选与分轨路由
   01_extract      和弦 ensemble(BTC-170 + madmom / madmom 双引擎)
   01c_voices      可选的模型分轨与旋律、低音候选
   01b_structure   复用分轨分析段落、节拍、拍号和速度
@@ -23,6 +24,7 @@
 import argparse, json, os, subprocess, sys
 from pathlib import Path
 
+from instrumentation import analyze as analyze_instrumentation, select_profile, write_report
 from performance_midi import PERFORMANCE_SUFFIX
 from rhythm_snap import RHYTHM_STRUCT_SUFFIX
 from score_analysis import PRINTED_SCORE_EXTENSIONS, SCORE_EXTENSIONS
@@ -90,13 +92,16 @@ def score_export_options(args, skip):
     return options
 
 
-def export_transcription(path, args, skip, audio=None):
+def export_transcription(path, args, skip, audio=None, routing=None):
     command = [str(SCRIPTS / "transcription_score.py"), str(path), "--outdir", args.outdir]
     if audio:
         command.extend(["--audio", str(audio)])
     if args.transcription_mscz:
         command.append("--mscz")
-    if "rhythm-snap" in skip:
+    if routing and routing["piano_solo"]:
+        command.append("--piano-layout")
+    if "rhythm-snap" in skip or (routing and routing["requested_profile"] == "auto"
+                                 and not routing["piano_solo"]):
         command.append("--no-rhythm-snap")
     return run("transcription score", command + score_export_options(args, skip))
 
@@ -109,8 +114,8 @@ def main():
                     help="逗号分隔,可含 stems/transcribe/rhythm-snap/transcription-score/quality/map/keys/materials/score/pdf/review/player/bundle")
     ap.add_argument("--extended-harmony", action="store_true",
                     help="即使 BTC 生效也跑 01d 的扩展语汇(9/11/13/变化音)")
-    ap.add_argument("--transcription-profile", choices=["mix", "standard", "detailed"], default="mix",
-                    help="mix 转写原音 (默认)；standard 启用四源候选；detailed 启用六源候选")
+    ap.add_argument("--transcription-profile", choices=["auto", "mix", "standard", "detailed"], default="auto",
+                    help="auto 按配器选择 (默认)；mix 转写原音；standard 四源；detailed 六源")
     ap.add_argument("--transcription-mscz", action="store_true",
                     help="用已安装的 MuseScore 额外导出转写草稿工程 .transcribed.mscz")
     ap.add_argument("--musescore-bin", help="用于 PDF 和 MSCZ 导出的 MuseScore Studio 可执行文件")
@@ -121,7 +126,7 @@ def main():
     ap.add_argument("--omr-bin", type=Path, help="识别 PDF 或图片谱面的 Audiveris 可执行文件")
     args = ap.parse_args()
     skip = {s.strip() for s in args.skip.split(",") if s.strip()}
-    profile = "detailed" if args.prepare_band else args.transcription_profile
+    requested_profile = "detailed" if args.prepare_band else args.transcription_profile
 
     use_deploy_cache()
     source = Path(args.input)
@@ -152,6 +157,17 @@ def main():
         stem = audio.stem
         print(f"\n########## {audio.name} ##########")
         layers = {}
+
+        print("\n=== instrumentation (before separation) ===", flush=True)
+        instrumentation = analyze_instrumentation(audio)
+        routing = select_profile(instrumentation, requested_profile, skip_stems="stems" in skip)
+        instrumentation["routing"] = routing
+        report = write_report(audio, Path(args.outdir), instrumentation)
+        profile = routing["profile"]
+        layers["instrumentation"] = instrumentation["status"] == "analyzed"
+        print(f"[{audio.name}] {instrumentation['ensemble']} → {profile} ({report})", flush=True)
+        if instrumentation.get("reason"):
+            print(f"[DEGRADED] instrumentation: {instrumentation['reason']}", file=sys.stderr)
 
         layers["chords"] = run("01_extract (chords)", [
             str(SCRIPTS / "01_extract.py"), str(audio), "--outdir", args.outdir])
@@ -190,7 +206,8 @@ def main():
             if transcription.is_file() and transcription.stat().st_mtime_ns != previous:
                 updated_transcription = transcription
 
-        fmt_cmd = [str(SCRIPTS / "02_format.py"), str(raw), "--outdir", args.outdir, *voice_opts]
+        fmt_cmd = [str(SCRIPTS / "02_format.py"), str(raw), "--outdir", args.outdir,
+                   "--instrumentation", str(report), *voice_opts]
         if updated_transcription:
             fmt_cmd += ["--transcription", str(updated_transcription)]
         if args.extended_harmony:
@@ -223,7 +240,7 @@ def main():
                 report += ["--materials", str(chords_path.with_name(f"{stem}.materials.json"))]
             layers["analysis"] = run("combined analysis report", report)
         if updated_transcription and "transcription-score" not in skip:
-            layers["transcription_score"] = export_transcription(updated_transcription, args, skip, audio)
+            layers["transcription_score"] = export_transcription(updated_transcription, args, skip, audio, routing)
         if "score" not in skip:
             transcription_opts = (["--transcription", str(updated_transcription)]
                                   if updated_transcription else ["--no-transcription"])

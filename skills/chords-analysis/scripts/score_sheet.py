@@ -2,12 +2,14 @@
 """Render MusicXML as a printable score with synchronized recording and MIDI playback."""
 
 import argparse
+from copy import deepcopy
 from fractions import Fraction
 import html
 from io import BytesIO
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 from string import Template
 import subprocess
@@ -104,6 +106,184 @@ def midi_preview(midi, target, duration):
         return fallback
 
 
+def space_pedal_signs(svg):
+    """Space overlapping SMuFL down/up glyphs without moving their score events."""
+    if "#E655-" not in svg:
+        return svg
+    from lxml import etree
+
+    root = etree.fromstring(svg.encode("utf-8"))
+    changed = False
+    for measure in root.findall('.//{*}g[@class="measure"]'):
+        start = None
+        for mark in measure.findall('{*}g[@class="pedal"]'):
+            use = mark.find(".//{*}use")
+            if use is None:
+                start = None
+                continue
+            glyph = use.get("{http://www.w3.org/1999/xlink}href", "")
+            position = re.fullmatch(r"translate\((-?\d+), (-?\d+)\)(.*)", use.get("transform", ""))
+            if glyph.startswith(("#E650-", "#E651-")) and position:
+                start = use, position, 560 if glyph.startswith("#E650-") else 420
+            elif glyph.startswith("#E655-") and start and position:
+                first, origin, clearance = start
+                gap = int(position[1]) - int(origin[1])
+                if origin[2] == position[2] and gap < clearance:
+                    shift = (clearance - gap + 1) // 2
+                    first.set("transform", f"translate({int(origin[1]) - shift}, {origin[2]}){origin[3]}")
+                    use.set("transform", f"translate({int(position[1]) + shift}, {position[2]}){position[3]}")
+                    changed = True
+                start = None
+    return etree.tostring(root, encoding="unicode") if changed else svg
+
+
+PEDAL_RETAKE_ANCHOR = "\u2063\u2063"
+PEDAL_GLYPH_CODE = "E650"
+
+
+def pedal_render_source(musicxml):
+    """Prepare pedal brackets for the SVG renderer's position pass."""
+    from lxml import etree
+
+    if musicxml.suffix.lower() not in (".musicxml", ".xml"):
+        return None, False
+    document = etree.parse(str(musicxml))
+    changes = document.findall('.//direction-type/pedal[@type="change"][@line="yes"]')
+    starts = document.findall('.//direction-type/pedal[@type="start"][@line="yes"][@sign="yes"]')
+    labels = [direction for direction in document.findall(".//direction[@id]")
+              if direction.get("id").startswith("damper-start-label-")]
+    if not changes and not starts and not labels:
+        return None, False
+    # Verovio can lose a continuing pedal span when importing a change.
+    # Let it place the uninterrupted line and the retake's horizontal anchor.
+    for mark in changes:
+        anchor = etree.Element("words")
+        anchor.text = PEDAL_RETAKE_ANCHOR
+        mark.getparent().replace(mark, anchor)
+    # Render the native hook alone and place its SMuFL sign after layout.
+    for mark in starts:
+        mark.set("sign", "no")
+    for label in labels:
+        label.getparent().remove(label)
+    return etree.tostring(document, encoding="unicode"), bool(starts or labels)
+
+
+def load_pedal_glyph(resources, font):
+    """Read the keyboardPedalPed outline and bounds from the engraving font."""
+    from lxml import etree
+
+    for family in (font, "Bravura"):
+        path = resources / family / f"{PEDAL_GLYPH_CODE}.xml"
+        if path.is_file():
+            metrics = etree.parse(str(resources / f"{family}.xml")).find(f'g[@c="{PEDAL_GLYPH_CODE}"]')
+            bounds = tuple(float(metrics.get(key)) for key in ("x", "y", "w", "h"))
+            return etree.parse(str(path)).getroot(), bounds
+    raise ValueError("The engraving fonts are missing the SMuFL pedal sign")
+
+
+def staff_clearance(system):
+    """Read the lowest staff rule and the vertical stems that may hang below it."""
+    pattern = re.compile(r"M\s*(-?\d+)\s+(-?\d+)\s+L\s*(-?\d+)\s+(-?\d+)")
+    staff_rules = [pattern.fullmatch(path.get("d", "")) for path in
+                   system.findall('.//{*}g[@class="staff"]/{*}path')]
+    floor = max((int(line[2]) for line in staff_rules if line and line[2] == line[4]), default=None)
+    stem_rules = [pattern.fullmatch(path.get("d", "")) for path in
+                  system.findall('.//{*}g[@class="stem"]/{*}path')]
+    stems = [(int(line[1]), max(int(line[2]), int(line[4])))
+             for line in stem_rules if line and line[1] == line[3]]
+    return floor, stems
+
+
+def draw_pedal_marks(svg, *, pedal_glyph=None):
+    """Place the SMuFL sign left of opening hooks and draw retakes on the line."""
+    if pedal_glyph is None and PEDAL_RETAKE_ANCHOR not in svg:
+        return svg
+    from lxml import etree
+
+    root = etree.fromstring(svg.encode("utf-8"))
+    glyph_id = None
+    if pedal_glyph is not None:
+        outline, bounds = pedal_glyph
+        outline = deepcopy(outline)
+        namespace = etree.QName(root).namespace
+        for node in outline.iter():
+            node.tag = f"{{{namespace}}}{etree.QName(node).localname}"
+        glyph_id = f"{PEDAL_GLYPH_CODE}-{root.get('id', 'score')}-pedal-start"
+        outline.set("id", glyph_id)
+        defs = root.find("{*}defs")
+        if defs is None:
+            defs = etree.Element(f"{{{namespace}}}defs")
+            root.insert(0, defs)
+        defs.append(outline)
+    for system in root.findall('.//{*}g[@class="system"]'):
+        floor, stems = staff_clearance(system) if glyph_id else (None, ())
+        pedal_drop = 0
+        positions = []
+        for label in system.findall(".//{*}text"):
+            if "".join(label.itertext()).strip() == PEDAL_RETAKE_ANCHOR:
+                positions.append(int(label.get("x")))
+                direction = label.getparent()
+                direction.getparent().remove(direction)
+        lines = []
+        for pedal in system.findall(".//{*}g"):
+            if not pedal.get("class", "").startswith("pedal"):
+                continue
+            segments = [r for r in pedal.findall("{*}rect") if int(r.get("width")) > int(r.get("height"))]
+            if not segments:
+                continue
+            left = min(int(r.get("x")) for r in segments)
+            right = max(int(r.get("x")) + int(r.get("width")) for r in segments)
+            lines.append((pedal, segments, left, right))
+
+        for pedal, segments, left, right in lines:
+            width = int(segments[0].get("height"))
+            y = int(segments[0].get("y")) + width // 2
+            namespace = etree.QName(pedal).namespace
+            if glyph_id and pedal.get("class") == "pedal":
+                opening = next((r for r in pedal.findall("{*}rect")
+                                if int(r.get("x")) == left and int(r.get("height")) > int(r.get("width"))), None)
+                if opening is not None:
+                    previous_end = max((stop for _, _, start, stop in lines if start < left), default=0)
+                    gx, gy, glyph_width, glyph_height = bounds
+                    height = 280
+                    scale = height / glyph_height
+                    bottom = y + 10
+                    if left - previous_end < glyph_width * scale + 72:
+                        bottom = int(opening.get("y")) - 25
+                    tx = left - 54 - (gx + glyph_width) * scale
+                    ty = bottom + gy * scale
+                    obstructions = [at for x, at in stems if tx + gx * scale - 15 <= x <= left - 39]
+                    if floor is not None:
+                        obstructions.append(floor)
+                    if obstructions:
+                        pedal_drop = max(pedal_drop, max(obstructions) + 40 - (bottom - height))
+                    etree.SubElement(pedal, f"{{{namespace}}}use", {
+                        "class": "pedal-start-label", "aria-label": "Ped",
+                        "{http://www.w3.org/1999/xlink}href": f"#{glyph_id}",
+                        "transform": f"translate({tx:.3f}, {ty:.3f}) scale({scale:.6f})"})
+            retakes = [x for x in sorted(set(positions)) if left <= x <= right]
+            if not retakes:
+                continue
+            # Span the existing line, retaining the engraver's vertical end bars.
+            points = [f"M {left} {y}"]
+            for i, x in enumerate(retakes):
+                before = retakes[i - 1] if i else left
+                after = retakes[i + 1] if i + 1 < len(retakes) else right
+                half = min(90, (x - before) // 2, (after - x) // 2)
+                points.append(f"L {x - half} {y} L {x} {y - 100} L {x + half} {y}")
+            points.append(f"L {right} {y}")
+            for segment in segments:
+                pedal.remove(segment)
+            etree.SubElement(pedal, f"{{{namespace}}}path", {
+                "class": "pedal-retakes", "d": " ".join(points),
+                "fill": "none", "stroke": "black", "stroke-width": str(width)})
+        if pedal_drop:
+            for pedal, _, _, _ in lines:
+                previous = pedal.get("transform", "")
+                pedal.set("transform", f"translate(0, {pedal_drop}) {previous}".rstrip())
+    return etree.tostring(root, encoding="unicode")
+
+
 def engrave(musicxml, *, pickup=False):
     import verovio
     from xml.etree.ElementTree import fromstring
@@ -112,11 +292,15 @@ def engrave(musicxml, *, pickup=False):
     toolkit.setOptions({"scale": 43, "header": "none", "footer": "none",
                         "harmDist": 7 if pickup else 1,
                         "svgAdditionalAttribute": ["measure@n"]})
-    if not toolkit.loadFile(str(musicxml)) or not toolkit.getPageCount():
+    render_source, label_starts = pedal_render_source(musicxml)
+    loaded = toolkit.loadData(render_source) if render_source is not None else toolkit.loadFile(str(musicxml))
+    if not loaded or not toolkit.getPageCount():
         raise ValueError(f"Unable to engrave {musicxml.name}")
+    pedal_glyph = (load_pedal_glyph(Path(toolkit.getResourcePath()), toolkit.getOptions()["font"])
+                   if label_starts else None)
     pages = []
     for page in range(1, toolkit.getPageCount() + 1):
-        svg = toolkit.renderToSVG(page)
+        svg = draw_pedal_marks(space_pedal_signs(toolkit.renderToSVG(page)), pedal_glyph=pedal_glyph)
         root_id = fromstring(svg).attrib["id"]
         # The toolkit reuses the same IDs for the SVG root and glyph definitions.
         pages.append(svg.replace(root_id, f"{root_id}-page-{page}"))

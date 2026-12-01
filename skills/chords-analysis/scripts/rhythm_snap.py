@@ -18,6 +18,38 @@ MAX_CHORD_SPREAD = 0.025
 BEAT_TOLERANCE = 0.055
 
 
+def upper_attack_groups(notes, grid, triplets):
+    """Group right-hand attacks by the same rhythmic slots used for engraving."""
+    groups = defaultdict(list)
+    for note in sorted(notes, key=lambda event: event["start"]):
+        if note["midi"] >= PIANO_HAND_SPLIT:
+            slot = grid.quant(note["start"], triplets)
+            if slot is not None:
+                groups[slot].append(note)
+    return [group for _, group in sorted(groups.items())]
+
+
+def connect_upper_attacks(notes, grid):
+    """Build legato key releases from the next right-hand attack group."""
+    groups = upper_attack_groups(notes, grid, grid.triplet_beats(notes))
+    if not groups:
+        return []
+    group_ends = [group[0]["start"] for group in groups[1:]]
+    group_ends.append(max(note["end"] for note in groups[-1]))
+    changes = []
+    for group, end in zip(groups, group_ends):
+        next_attacks = {}
+        for note in reversed(group):
+            key = note["stem"], note["midi"]
+            target = next_attacks.get(key, end)
+            next_attacks[key] = note["start"]
+            if target > note["start"] and abs(target - note["end"]) > 1e-6:
+                changes.append({"stem": note["stem"], "midi": note["midi"],
+                                "note_start": note["start"], "field": "end",
+                                "from": note["end"], "to": target})
+    return changes
+
+
 class Beat(NamedTuple):
     position: int
     start: float

@@ -183,14 +183,22 @@ not absolute accuracy on commercial recordings.
 
 ```sh
 .venv39/bin/python -W ignore skills/chords-analysis/scripts/run_all.py \
-  "audio/song.wav" --outdir out --transcription-profile detailed
+  "audio/song.wav" --outdir out
 ```
 
-The default `mix` profile transcribes the original recording. Check the recording
-and any instrument credits before deciding whether to separate it for transcription.
-The beat and section model may use separation internally to extract timing features.
-Choose `--transcription-profile standard` to use four model separation candidates.
-`detailed` also runs `htdemucs_6s` on the same timeline. It uses
+The default `auto` profile first runs local YAMNet instrumentation analysis
+across the recording. Review `*.instrumentation.json` for the window-level
+evidence and chosen route. Strong solo candidates keep the original track.
+Mixed recordings route to four sources, with six-source separation selected
+when there is guitar or piano evidence. Uncertain active recordings keep
+the wider set of candidates. The default installation fetches the pinned
+YAMNet archive through the shared model manifest. If the model is unavailable,
+the report records the fallback to the original track.
+
+Override routing with `--transcription-profile mix`, `standard`, or `detailed`.
+`--skip stems` keeps the original track for transcription. The beat model may
+still use separation internally for timing features. `detailed` adds
+`htdemucs_6s` on the same timeline. It uses
 its guitar, piano, and residual accompaniment stems as additional listening
 evidence. The six-source model downloads on first use. Each separation manifest
 records the original file hash, model, sample count, and stem paths.
@@ -239,6 +247,10 @@ The reference release has to land at a corroborating acoustic attack on the
 shared grid, during the pedal hold. This also allows a supported cut between
 beats where an old note creates a stack of seconds. The edited MIDI retains the
 original attacks and control events. Its `.rhythm.struct.json` records the release edits.
+With `--review-motifs`, the release pass also checks matching phrases for
+notes held to pedal-up. A shorter release needs a matching boundary in the peer
+MIDI and matching estimates for both occurrences from a reference. Repeat
+`--release-reference` to supply more transcriptions of the same recording.
 
 Both scores include the detected chord symbols, section labels, and key candidates.
 To use manual MIDI corrections, pass `--performance-midi FILE.mid` to
@@ -280,10 +292,19 @@ Use `reviewed_triplet_beats` to list verified quarter-beat start times in
 recording seconds when a repeated long-short figure supports a late triplet offbeat.
 `--piano-midi` engraves an existing single-piano MIDI on staves chosen by pitch
 and leaves the performance MIDI available for playback with its pedal events.
+The grand staff marks damper changes below the bass staff when the source piano
+MIDI has CC64. The SMuFL pedal sign sits to the left of each opening hook, and brief lifts appear
+as retakes in a continuous bracket. MusicXML
+playback and the notation MIDI both use the recorded pedal times and values.
 Use `--piano-layout` with a single-track piano transcription JSON to get the
 same grand staff while retaining the recording's chord symbols and playback alignment.
 Both piano layouts assign middle C and above to the right hand and lower pitches
 to the left hand. Each staff uses one voice, with individual ties in overlapping chords.
+Add `--connect-upper-attacks` with `--piano-layout` for an attack-based reading.
+Each group of right-hand notes releases at the next right-hand attack in the
+source MIDI. Pedal changes continue to control the resonance. The shared
+`.rhythm.struct.json` records these key releases and enables the lead sheet to
+choose the highest note present at each right-hand attack.
 Export refreshes the generated MusicXML. Save edits to a separate file or to
 the MSCZ project. To replace an existing MSCZ deliberately, add
 `--mscz --overwrite-project` to the standalone command.

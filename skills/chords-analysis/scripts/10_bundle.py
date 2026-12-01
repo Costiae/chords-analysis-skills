@@ -43,6 +43,7 @@ ARTIFACTS = [
     ("materials.md", "乐段材料", "旋律轮廓聚类 + 标签对照", 2),
     ("chords.json", "标准数据", "chords-v1(权威)", 3),
     ("voices.json", "分轨候选数据", "模型推定的旋律、低音与诊断", 3),
+    ("instrumentation.json", "配器与分轨路由", "按时间记录的乐器族证据及分轨选择", 3),
     ("transcription.json", "转写事件", "候选音符与 MIDI 路径", 3),
     ("rhythm.struct.json", "节奏吸附记录", "共享拍点、三连音位置和逐音改动", 3),
     ("score-analysis.json", "谱面数值化", "按小节和声部的音符、时值与记谱信息", 3),

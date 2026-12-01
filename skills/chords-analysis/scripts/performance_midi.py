@@ -72,7 +72,7 @@ def check_score_midi(musicxml, midi, pickup_padding=0):
         raise ValueError(f"Score and MIDI note positions differ ({added} score-only, {missing} MIDI-only)")
 
 
-def write_note_midi(destination, notes, grid, analysis, score_bars=None, pedals=()):
+def write_note_midi(destination, notes, grid, analysis, score_bars=None, pedals=(), damper=()):
     """Write note events expressed in recording seconds or engraved quarter notes."""
     from mido import Message, MetaMessage, MidiFile, MidiTrack, bpm2tempo, second2tick, tick2second
 
@@ -132,6 +132,9 @@ def write_note_midi(destination, notes, grid, analysis, score_bars=None, pedals=
     pedals_by_stem = defaultdict(list)
     for pedal in pedals:
         pedals_by_stem[pedal["stem"]].append(pedal)
+    damper_by_stem = defaultdict(list)
+    for event in damper:
+        damper_by_stem[event["stem"]].append(event)
     channels = [channel for channel in range(16) if channel != 9]
     if len(by_stem) > len(channels):
         raise ValueError("Too many instrument tracks for one MIDI file")
@@ -141,6 +144,9 @@ def write_note_midi(destination, notes, grid, analysis, score_bars=None, pedals=
         for pedal in pedals_by_stem[stem]:
             events.extend((at_time(pedal[boundary]), Message("control_change", channel=channel, control=64, value=value))
                           for boundary, value in (("start", 127), ("end", 0)))
+        for event in damper_by_stem[stem]:
+            tick = at_time(event["time"]) if score_bars is None else round(event["time"] * resolution)
+            events.append((tick, Message("control_change", channel=channel, control=64, value=event["value"])))
         for note in notes:
             pitch = note["midi"]
             if score_bars is None:
@@ -176,7 +182,17 @@ def read_performance_notes(path, document, audio_start):
                               "stem": stem, "velocity": note.velocity / 127})
     if not notes:
         raise ValueError(f"No pitched notes in {path}")
-    return {**document, "notes": sorted(notes, key=lambda note: (note["start"], note["midi"]))}
+    damper = piano_damper_events(tracks[0], notes[0]["stem"], audio_start) if len(tracks) == 1 else []
+    return {**document, "notes": sorted(notes, key=lambda note: (note["start"], note["midi"])),
+            "damper": damper}
+
+
+def piano_damper_events(track, stem, audio_start):
+    """Read CC64 values on the recording clock for one piano instrument."""
+    if track.is_drum or not 0 <= track.program <= 7:
+        return []
+    return [{"time": max(0, audio_start + event.time), "value": event.value, "stem": stem}
+            for event in track.control_changes if event.number == 64]
 
 
 def read_piano_pedal(path, stem, audio_start):
@@ -200,7 +216,7 @@ def read_piano_pedal(path, stem, audio_start):
     return intervals
 
 
-def write_performance_edits(source, destination, changes, audio_start):
+def write_performance_edits(source, destination, changes, audio_start, *, allow_release_extension=False):
     """Move selected note events while preserving the original MIDI clock and controllers."""
     from mido import MidiFile
     from pretty_midi import PrettyMIDI
@@ -232,8 +248,10 @@ def write_performance_edits(source, destination, changes, audio_start):
                 if starts:
                     attack, edit = starts.popleft()
                     target = edit.get("end", tick)
-                    if edit and not 0 <= attack < target <= tick:
-                        raise ValueError("A refined MIDI note needs a positive duration and cannot extend its release")
+                    if edit and not 0 <= attack < target:
+                        raise ValueError("A refined MIDI note needs a positive duration")
+                    if edit and target > tick and not allow_release_extension:
+                        raise ValueError("A refined MIDI release cannot be extended")
             shifted |= target != tick
             timed.append((target, event))
         if shifted:

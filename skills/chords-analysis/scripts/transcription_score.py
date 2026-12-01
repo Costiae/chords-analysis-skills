@@ -17,15 +17,18 @@ import sys
 from tempfile import TemporaryDirectory
 import zipfile
 
-from performance_midi import (PERFORMANCE_SUFFIX, check_score_midi, read_performance_notes,
+from motif_rhythm import refine_motif_releases
+from performance_midi import (PERFORMANCE_SUFFIX, check_score_midi, piano_damper_events, read_performance_notes,
                               read_piano_pedal, write_note_midi, write_performance_edits)
-from rhythm_snap import RHYTHM_STRUCT_SUFFIX, acoustic_attacks, refine_pedal_releases, review_recording
+from rhythm_snap import (RHYTHM_STRUCT_SUFFIX, acoustic_attacks, connect_upper_attacks,
+                         refine_pedal_releases, review_recording)
 from score_context import add_harmony_context, add_key_context, key_positions, notation_key, write_score_xml
 from score_grid import Grid, NOTE_TICKS, PIANO_HAND_SPLIT, insert_tied_duration, tempo_marks
 
 
 TRANSCRIPTION_SUFFIX = ".transcription.json"
 MAX_VOICES = 4  # MuseScore's limit per staff
+DAMPER_TICKS = 240  # subdivisions of a quarter shared by our MusicXML and MIDI
 STEM_LABELS = {
     "vocals": "Demucs vocal candidate",
     "bass": "Demucs bass candidate",
@@ -47,7 +50,8 @@ def load_piano_midi(path):
     tracks = [part for part in PrettyMIDI(str(path)).instruments if part.notes]
     if len(tracks) != 1 or tracks[0].is_drum or not 0 <= tracks[0].program <= 7:
         raise ValueError("Expected one piano MIDI instrument")
-    return {"schema": "transcription-v1", "layout": "piano", "notes": [
+    return {"schema": "transcription-v1", "layout": "piano",
+            "damper": piano_damper_events(tracks[0], "piano", 0), "notes": [
         {"start": n.start, "end": n.end, "midi": n.pitch,
          "stem": PIANO_STAVES[0 if n.pitch >= PIANO_HAND_SPLIT else 1]}
         for n in tracks[0].notes
@@ -237,7 +241,10 @@ def build_score(document, structure, title, fallback_bpm=120, fallback_meter=4, 
         if not 12 <= midi <= 127:  # MusicXML pitch octaves start at C0.
             raise ValueError(f"MIDI pitch {midi} is outside the supported MusicXML range (12–127)")
     piano = document.get("layout") == "piano"
-    grid = time_grid(structure, max(event["end"] for event in notes), fallback_bpm, fallback_meter)
+    damper = (document.get("damper") or ()) if piano else ()
+    end = max(max(event["end"] for event in notes),
+              max((event["time"] for event in damper), default=0))
+    grid = time_grid(structure, end, fallback_bpm, fallback_meter)
     notes_by_stem = defaultdict(list)
     for event in notes:
         notes_by_stem[event["stem"]].append(event)
@@ -245,6 +252,14 @@ def build_score(document, structure, title, fallback_bpm=120, fallback_meter=4, 
     score_notes = [event for stem, events in notes_by_stem.items()
                    for event in quantized_stem_notes(events, grid, triplets[stem])]
     last_tick = max(int(event["end"] * NOTE_TICKS) for event in score_notes)
+    # Locate continuous controls more precisely than note subdivisions. Both
+    # the MusicXML exporter and the MIDI writer can represent 1/240 exactly.
+    score_damper = []
+    for event in sorted(damper, key=lambda event: event["time"]):
+        pos = grid.time_to_pos(max(event["time"], grid.start))
+        time = Fraction(round(pos * DAMPER_TICKS), DAMPER_TICKS)
+        score_damper.append({**event, "time": time})
+    end_q = max(Fraction(last_tick, NOTE_TICKS), max((event["time"] for event in score_damper), default=0))
     caption = "原音转写草稿" if notes_by_stem.keys() == {"mix"} else "模型分轨候选草稿"
     if piano:
         caption = "钢琴转写草稿"
@@ -252,12 +267,14 @@ def build_score(document, structure, title, fallback_bpm=120, fallback_meter=4, 
     score.metadata = metadata.Metadata(title=f"{title} ({caption})")
     score.metadata.addContributor(metadata.Contributor(name="chords-analysis", role="transcriber"))
     # A short note may round to the final barline and need one extra bar.
-    grid.ensure_position(last_tick / NOTE_TICKS)
+    grid.ensure_position(end_q)
     edges = [round(p * NOTE_TICKS) for p in grid.positions]
-    bar_count = bisect_right(edges, last_tick - 1)
+    bar_count = bisect_right(grid.positions, end_q - Fraction(1, DAMPER_TICKS))
+    if score_damper and score_damper[-1]["value"] != 0:
+        score_damper.append({**score_damper[-1], "value": 0, "time": grid.positions[bar_count]})
     if timing is not None:
         timing.update(audio_map=grid.recording_timeline(bar_count), grid=grid,
-                      score_bars=bar_count, score_notes=score_notes)
+                      score_bars=bar_count, score_notes=score_notes, score_damper=score_damper)
     marks = tempo_marks(grid, bar_count)
     keys = key_positions(analysis or {}, grid, bar_count)
     key_offsets = [position for position, _ in keys]
@@ -362,10 +379,12 @@ def main():
     parser.add_argument("--struct", type=Path, help="Defaults to the matching .struct.json, if available")
     parser.add_argument("--audio", type=Path, help="Original recording for the score player")
     parser.add_argument("--performance-midi", type=Path, help="Use reviewed MIDI on the same recording time axis")
-    parser.add_argument("--release-reference", type=Path,
-                        help="Use independent transcription JSON to refine releases in --performance-midi")
+    parser.add_argument("--release-reference", type=Path, action="append",
+                        help="Use independent transcription JSON to refine releases in --performance-midi (repeatable)")
     parser.add_argument("--review-motifs", action="store_true",
                         help="Check repeated motifs against the recording and refine --performance-midi onsets")
+    parser.add_argument("--connect-upper-attacks", action="store_true",
+                        help="Write right-hand MIDI key releases at the next engraved attack")
     parser.add_argument("--no-rhythm-snap", action="store_true", help="Keep detected times when creating the source MIDI")
     parser.add_argument("--bpm", type=float, default=120, help="Fallback quarter-note BPM (120)")
     parser.add_argument("--meter", type=int, default=4, help="Fallback beats per bar (4, quarter-note beat)")
@@ -380,6 +399,8 @@ def main():
         parser.error("--release-reference requires --performance-midi and a transcription JSON input")
     if args.review_motifs and (not args.performance_midi or args.no_rhythm_snap):
         parser.error("--review-motifs requires --performance-midi with rhythm review enabled")
+    if args.connect_upper_attacks and (not args.piano_layout or args.piano_midi):
+        parser.error("--connect-upper-attacks requires --piano-layout with a transcription JSON input")
     if args.piano_midi:
         if args.input.suffix.lower() not in (".mid", ".midi"):
             parser.error("--piano-midi expects a MIDI file")
@@ -439,9 +460,10 @@ def main():
             if args.release_reference:
                 from separation import source_id
 
-                reference = load_json(args.release_reference)
+                references = [load_json(path) for path in args.release_reference]
                 recording_ids = {digest for digest in
-                                 (source, timing_source, reference.get("source_sha256")) if digest}
+                                 (source, timing_source, *(ref.get("source_sha256") for ref in references))
+                                 if digest}
                 if len(recording_ids) > 1 or original is None or (
                         recording_ids and source_id(original) not in recording_ids):
                     raise ValueError("The release reference, structure and audio must describe the same recording")
@@ -452,14 +474,33 @@ def main():
                 pedals = read_piano_pedal(performance, next(iter(stems)), performance_start)
                 measured = time_grid(structure, duration, args.bpm, args.meter)
                 if pedals and (structure.get("downbeats") or []):
-                    edits = refine_pedal_releases(reviewed["notes"], measured, acoustic_attacks(original),
-                                                 pedals, reference["notes"])
+                    attacks = acoustic_attacks(original)
+                    source_notes = reviewed["notes"]
+                    per_reference = [
+                        {(edit["stem"], edit["midi"], edit["note_start"], edit["to"]): edit
+                         for edit in refine_pedal_releases(source_notes, measured, attacks, pedals, ref["notes"])}
+                        for ref in references
+                    ]
+                    edits = [edit for key, edit in per_reference[0].items()
+                             if all(key in others for others in per_reference[1:])]
+                    if args.review_motifs:
+                        motif_edits = refine_motif_releases(source_notes, measured, attacks, pedals, references)
+                        motif_notes = {(edit["stem"], edit["midi"], edit["note_start"]) for edit in motif_edits}
+                        edits = [edit for edit in edits
+                                 if (edit["stem"], edit["midi"], edit["note_start"]) not in motif_notes]
+                        edits.extend(motif_edits)
                 output_performance = outdir / f"{name}{PERFORMANCE_SUFFIX}"
                 staged_performance = work / output_performance.name
                 write_performance_edits(performance, staged_performance, edits, performance_start)
                 performance = output_performance
+                previous_release = structure.get("release_refinement") or {}
+                engines = list(dict.fromkeys(
+                    [*previous_release.get("reference_engines", [previous_release.get("reference_engine")]),
+                     *(ref.get("engine") for ref in references)]))
                 structure = {**structure, "release_refinement": {
-                    "reference_engine": reference.get("engine"), "changes": edits}}
+                    "reference_engine": references[0].get("engine"),
+                    "reference_engines": [name for name in engines if name],
+                    "changes": previous_release.get("changes", []) + edits}}
             elif performance is None:
                 pedals = document.get("pedals") or ()
                 if not args.no_rhythm_snap:
@@ -488,6 +529,21 @@ def main():
                 performance = outdir / f"{name}{PERFORMANCE_SUFFIX}"
                 staged_performance = work / "motif-review.mid"
                 write_performance_edits(midi_source, staged_performance, onset_edits, performance_start)
+            if args.connect_upper_attacks:
+                midi_source = staged_performance or performance
+                reviewed = read_performance_notes(midi_source, document, performance_start)
+                notes = reviewed["notes"]
+                if len({note["stem"] for note in notes}) != 1:
+                    parser.error("--connect-upper-attacks expects a single transcribed instrument track")
+                measured = time_grid(structure, max(duration, max(n["end"] for n in notes)), args.bpm, args.meter)
+                releases = connect_upper_attacks(notes, measured)
+                previous = (structure.get("upper_attack_connection") or {}).get("changes", [])
+                structure = {**structure, "upper_attack_connection": {"changes": previous + releases}}
+                edits.extend(releases)
+                performance = outdir / f"{name}{PERFORMANCE_SUFFIX}"
+                staged_performance = work / "connected.mid"
+                write_performance_edits(midi_source, staged_performance, releases, performance_start,
+                                        allow_release_extension=True)
             if staged_performance is not None:
                 staged_structure = work / f"{name}{RHYTHM_STRUCT_SUFFIX}"
                 staged_structure.write_text(json.dumps(structure, ensure_ascii=False, indent=2) + "\n",
@@ -502,12 +558,16 @@ def main():
                             analysis=analysis, materials=materials)
         temporary_score = work / musicxml.name
         temporary_midi = work / midi.name
-        write_score_xml(score, temporary_score, timing["grid"].pickup_padding)
+        damper = timing["score_damper"]
+        score_grid = timing["grid"]
+        bar_count = timing["score_bars"]
+        write_score_xml(score, temporary_score, score_grid.pickup_padding,
+                        damper=damper, positions=score_grid.positions[:bar_count + 1])
         score_notes = timing["score_notes"]
         if args.piano_midi:
             score_notes = [{**note, "stem": "piano"} for note in score_notes]
         write_note_midi(temporary_midi, score_notes, timing["grid"], analysis,
-                        score_bars=timing["score_bars"])
+                        score_bars=bar_count, damper=damper)
         check_score_midi(temporary_score, temporary_midi, timing["grid"].pickup_padding)
         if staged_performance is not None:
             staged_performance.replace(performance)

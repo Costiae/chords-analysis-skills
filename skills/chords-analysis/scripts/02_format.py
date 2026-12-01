@@ -61,7 +61,7 @@ def fmt_sec(s):
 def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: Optional[Path],
             voices_file: Optional[Path] = None, quality_file: Optional[Path] = None,
             transcription_file: Optional[Path] = None, force_quality: bool = False,
-            allow_stem_transcription: bool = True):
+            allow_stem_transcription: bool = True, instrumentation_file: Optional[Path] = None):
     sys.path.insert(0, str(Path(__file__).parent))
     import harmony as H
 
@@ -420,6 +420,13 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
                 "stems": {k: v.get("notes") for k, v in stems.items()},
                 "midi": tr.get("midi"),
             }
+    if instrumentation_file and instrumentation_file.is_file():
+        evidence = json.loads(instrumentation_file.read_text(encoding="utf-8"))
+        if (evidence.get("schema") == "instrumentation-v1" and song.get("source_sha256")
+                and evidence.get("source_sha256") == song["source_sha256"]):
+            result["instrumentation"] = {key: evidence[key] for key in
+                                         ("status", "backend", "ensemble", "families", "routing")}
+            result["instrumentation"]["report"] = instrumentation_file.name
     outdir.mkdir(parents=True, exist_ok=True)
     stem = path.stem.removesuffix(".raw")
     dest = outdir / f"{stem}.chords.json"
@@ -460,6 +467,7 @@ def main():
                     help="01d_quality.py 输出 (.quality.json);缺省时自动在 outdir 找同名文件")
     ap.add_argument("--transcription", default=None,
                     help="01e_transcribe.py 输出 (.transcription.json);缺省时自动发现")
+    ap.add_argument("--instrumentation", type=Path, help="同一录音的配器与分轨路由报告")
     args = ap.parse_args()
     src = Path(args.input)
     files = [src] if src.is_file() else sorted(src.glob("*.raw.json"))
@@ -477,7 +485,8 @@ def main():
                 qf if qf.exists() else None,
                 tf if tf.exists() else None,
                 force_quality=bool(args.quality),
-                allow_stem_transcription=bool(args.transcription) or not args.no_voices)
+                allow_stem_transcription=bool(args.transcription) or not args.no_voices,
+                instrumentation_file=args.instrumentation)
 
 
 if __name__ == "__main__":

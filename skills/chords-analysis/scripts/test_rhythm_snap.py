@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from motif_rhythm import refine_motifs
+from motif_rhythm import refine_motif_releases, refine_motifs
 from performance_midi import read_piano_pedal, write_note_midi, write_performance_edits
 from rhythm_snap import measured_beats, refine_pedal_releases, snap_notes
 from score_grid import Grid
@@ -168,6 +168,24 @@ class RhythmSnapTest(unittest.TestCase):
         self.assertAlmostEqual(second.notes[0].start, .56, places=3)
         self.assertEqual([n.end for n in first.notes], [n.end for n in second.notes])
         self.assertEqual(first.notes[1].start, second.notes[1].start)
+
+    def test_motif_release_requires_the_peer_and_reference_at_the_same_attack(self):
+        pitches = [74, 79, 81, 77, 65]
+        notes = [note(i * .5, (i + 1) * .5, pitch)
+                 for i, pitch in enumerate(pitches)]
+        notes += [note(4 + i * .5, 4 + (i + 1) * .5, pitch)
+                  for i, pitch in enumerate(pitches)]
+        reference = {"engine": "independent", "notes": [n.copy() for n in notes]}
+        notes[0]["end"] = 1.5
+        grid = Grid([0, 2, 4, 6, 8], 4, 8,
+                    beats=[i / 2 for i in range(17)])
+        peaks = [(n["start"], .96) for n in notes]
+        pedal = [{"start": .1, "end": 1.5, "stem": "piano"}]
+        edits = refine_motif_releases(notes, grid, peaks, pedal, [reference])
+        self.assertEqual([(edit["midi"], edit["to"], edit["motif_peer"]) for edit in edits],
+                         [(74, .5, 4)])
+        reference["notes"][5]["end"] = 4.75
+        self.assertEqual(refine_motif_releases(notes, grid, peaks, pedal, [reference]), [])
 
 
 if __name__ == "__main__":

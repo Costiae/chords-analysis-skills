@@ -62,6 +62,65 @@ def matched_motifs(line):
                 yield left, right
 
 
+def refine_motif_releases(notes, grid, peaks, pedals, references):
+    """Recover a key-up when a repeat and a reference agree on the next attack."""
+    if not pedals or not references:
+        return []
+    strong = [(t, strength) for t, strength in peaks if strength >= .85]
+    line = upper_attacks(notes, grid, strong)
+    aligned = set()
+    for left, right in matched_motifs(line):
+        if right[2].pitch - left[2].pitch == right[0].pitch - left[0].pitch:
+            aligned.update(zip(left[:-1], left[1:], right[:-1], right[1:]))
+
+    indexes = []
+    for reference in references:
+        by_pitch = defaultdict(list)
+        for event in reference["notes"]:
+            by_pitch[event["stem"], event["midi"]].append(event)
+        indexes.append((reference.get("engine"), by_pitch))
+
+    def reference_release(index, note, target):
+        matches = [event for event in index.get((note["stem"], note["midi"]), ())
+                   if abs(event["start"] - note["start"]) <= .045]
+        return len(matches) == 1 and abs(matches[0]["end"] - target) <= .070
+
+    proposals = defaultdict(list)
+    triplets = grid.triplet_beats(notes)
+    for a, successor, b, peer_successor in sorted(aligned):
+        gap = successor.position - a.position
+        peer_gap = peer_successor.position - b.position
+        if abs(gap - peer_gap) > .11:
+            continue
+        for event, after, peer, peer_after in ((a, successor, b, peer_successor),
+                                              (b, peer_successor, a, successor)):
+            note, other = notes[event.note], notes[peer.note]
+            target = notes[after.note]["start"]
+            peer_target = notes[peer_after.note]["start"]
+            start_slot, cutoff = grid.quant(note["start"], triplets), grid.quant(target, triplets)
+            if (note["stem"] != other["stem"] or start_slot is None or cutoff is None
+                    or not Fraction(1, 3) <= cutoff - start_slot <= 1
+                    or note["end"] - target < .14 or abs(other["end"] - peer_target) > .065):
+                continue
+            pedal = next((p for p in pedals if p["stem"] == note["stem"]
+                          and p["start"] < target < p["end"] - .12
+                          and abs(p["end"] - note["end"]) <= .055), None)
+            if pedal is None:
+                continue
+            sources = [name for name, index in indexes
+                       if reference_release(index, note, target)
+                       and reference_release(index, other, peer_target)]
+            if sources:
+                proposals[event.note].append({
+                    "stem": note["stem"], "midi": note["midi"], "note_start": note["start"],
+                    "field": "end", "from": note["end"], "to": target,
+                    "pedal_up": pedal["end"], "acoustic_attack": after.time,
+                    "motif_peer": peer.time, "motif_peer_release": other["end"],
+                    "reference_engines": sources})
+
+    return [edits[0] for edits in proposals.values() if len({e["to"] for e in edits}) == 1]
+
+
 def bracketed_third(window, beats):
     """Estimate an offbeat using surrounding audible beat attacks as anchors."""
     left, middle, right = window

@@ -1,6 +1,10 @@
 """Put the same harmonic analysis on the recording's score grid."""
 
+from bisect import bisect_right
+from collections import defaultdict
 from copy import deepcopy
+from fractions import Fraction
+from itertools import groupby
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -133,7 +137,148 @@ def add_harmony_context(measures, grid, analysis, materials=None):
             break
 
 
-def write_score_xml(score, destination, pickup_padding=0):
+def group_eighth_triplets(document, pickup_padding):
+    """Coalesce duplicate MusicXML brackets for a complete 3:2 quarter beat."""
+    changed = False
+    for part in document.findall("part"):
+        divisions, beat_type = 1, "4"
+        for measure in part.findall("measure"):
+            divisions = int(measure.findtext("attributes/divisions", str(divisions)))
+            beat_type = measure.findtext("attributes/time/beat-type", beat_type)
+            if beat_type != "4":
+                continue
+            cursor = pickup_padding if measure.get("number") == "0" else 0
+            groups = defaultdict(list)
+            for event in measure:
+                duration = Fraction(int(event.findtext("duration", "0")), divisions)
+                if event.tag == "note" and event.find("chord") is None:
+                    beat = int(cursor)
+                    if (duration in (Fraction(1, 3), Fraction(2, 3))
+                            and cursor + duration <= beat + 1
+                            and event.findtext("time-modification/actual-notes") == "3"
+                            and event.findtext("time-modification/normal-notes") == "2"):
+                        key = event.findtext("staff", "1"), event.findtext("voice", "1"), beat
+                        groups[key].append((cursor, duration, event))
+                    cursor += duration
+                elif event.tag in ("backup", "forward"):
+                    cursor += -duration if event.tag == "backup" else duration
+            complete = defaultdict(list)
+            for (staff, voice, beat), group in groups.items():
+                end = beat
+                for start, span, _ in group:
+                    if start != end:
+                        break
+                    end += span
+                if end != beat + 1:
+                    continue
+                complete[staff, voice].append((beat, [event for _, _, event in group]))
+            for lane in complete.values():
+                for _, series in groupby(enumerate(sorted(lane)), key=lambda item: item[1][0] - item[0]):
+                    beats = [events for _, (_, events) in series]
+                    changed = set_triplet_boundaries(beats) or changed
+    return changed
+
+
+def set_triplet_boundaries(beats):
+    """Rebuild bracket endpoints where the export split or straddled full beats."""
+    from lxml import etree
+
+    marks = [[mark for note in beat for mark in note.findall("notations/tuplet")] for beat in beats]
+    start = beats[0][0].find("notations/tuplet[@type='start']")
+    stop = beats[-1][-1].find("notations/tuplet[@type='stop']")
+    all_marks = [mark for group in marks for mark in group]
+    starts = sum(mark.get("type") == "start" for mark in all_marks)
+    stops = sum(mark.get("type") == "stop" for mark in all_marks)
+    if (start is None or stop is None or starts != stops or starts + stops != len(all_marks)
+            or len({mark.get("number", "1") for mark in all_marks}) != 1):
+        return False
+    begin, finish = deepcopy(start), deepcopy(stop)
+    begin.set("bracket", "yes")
+    changed = False
+    for beat, old in zip(beats, marks):
+        first, last = beat[0], beat[-1]
+        if old == [first.find("notations/tuplet[@type='start']"),
+                   last.find("notations/tuplet[@type='stop']")]:
+            continue
+        for mark in old:
+            mark.getparent().remove(mark)
+        for note, mark in ((first, begin), (last, finish)):
+            container = note.find("notations")
+            if container is None:
+                container = etree.SubElement(note, "notations")
+            container.append(deepcopy(mark))
+        changed = True
+    return changed
+
+
+def damper_brackets(damper, first, last):
+    """Use a single bracket with retakes for brief lifts, measured in quarter notes."""
+    retake_gap = Fraction(1, 3)
+    minimum_bracket = Fraction(1, 5)
+    marks = []
+    down = False
+    for event in damper:
+        time, pressed = event["time"], event["value"] >= 64
+        if pressed and not down:
+            if marks and time - marks[-1][0] <= retake_gap:
+                marks[-1] = time, "change"
+            else:
+                marks.append((time, "start"))
+        elif down and not pressed:
+            marks.append((time, "stop"))
+        down = pressed
+    for i in range(1, len(marks)):
+        start, start_kind = marks[i - 1]
+        end, end_kind = marks[i]
+        if start_kind == "start" and end_kind == "stop" and end - start < minimum_bracket:
+            # A tiny isolated tap needs room for both vertical ends of the line.
+            start = max(first, min(start, last - minimum_bracket))
+            marks[i - 1] = start, "start"
+            marks[i] = min(start + minimum_bracket, last), "stop"
+    return marks
+
+
+def add_damper_directions(document, damper, positions):
+    """Write visual brackets and precise playback controls below the grand staff."""
+    from lxml import etree
+
+    measures = document.findall("part/measure")
+    if len(measures) != len(positions) - 1 or len(document.findall("part")) != 1:
+        raise ValueError("Damper directions require one piano part on the shared score grid")
+    divisions = 1
+    staff = "1"
+    anchors = []
+    for measure in measures:
+        divisions = int(measure.findtext("attributes/divisions", str(divisions)))
+        staff = measure.findtext("attributes/staves", staff)
+        index = next((i for i, node in enumerate(measure) if node.tag in ("note", "backup", "forward")),
+                     len(measure))
+        anchors.append((divisions, staff, index))
+
+    inserted = defaultdict(int)
+    controls = [(event["time"], None, event["value"]) for event in damper]
+    directions = [(time, kind, None) for time, kind in damper_brackets(damper, positions[0], positions[-1])]
+    for time, kind, value in sorted(controls + directions, key=lambda item: item[0]):
+        bar = min(bisect_right(positions, time) - 1, len(measures) - 1)
+        division, staff, index = anchors[bar]
+        offset = str(round((time - positions[bar]) * division))
+        if kind:
+            element = etree.Element("direction", placement="below")
+            direction_type = etree.SubElement(element, "direction-type")
+            etree.SubElement(direction_type, "pedal", type=kind, line="yes",
+                             sign="yes" if kind == "start" else "no")
+            etree.SubElement(element, "offset").text = offset
+            etree.SubElement(element, "staff").text = staff
+        else:
+            level = "yes" if value == 127 else "no" if value == 0 else f"{value * 100 / 127:.6f}"
+            element = etree.Element("sound", {"damper-pedal": level})
+            etree.SubElement(element, "offset").text = offset
+        measures[bar].insert(index + inserted[bar], element)
+        inserted[bar] += 1
+
+
+def write_score_xml(score, destination, pickup_padding=0, *, damper=(), positions=()):
+    from lxml import etree
     from music21 import clef, stream
     from music21.stream.makeNotation import makeTupletBrackets
 
@@ -154,12 +299,14 @@ def write_score_xml(score, destination, pickup_padding=0):
             for voice in measure.voices or (measure,):
                 makeTupletBrackets(voice, inPlace=True)
     path = notation.write("musicxml", fp=destination, makeNotation=False)
+    document = etree.parse(str(path))
+    regrouped = group_eighth_triplets(document, pickup_padding)
+    if damper:
+        add_damper_directions(document, damper, positions)
     if pickup_padding:
-        from lxml import etree
-
-        document = etree.parse(str(path))
         for measure in document.findall('part/measure[@number="0"]'):
             measure.set("implicit", "yes")
+    if pickup_padding or regrouped or damper:
         document.write(str(path), encoding="utf-8", xml_declaration=True)
     return path
 

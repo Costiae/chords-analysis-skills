@@ -162,7 +162,10 @@ If setup fails, report the error to the user; do not silently switch engines.
    ```
    <PY> -W ignore <skill-dir>/scripts/01e_transcribe.py audio/<file> --outdir out
    ```
-   Default transcription uses the original audio. Add `--profile detailed`
+   When starting from audio, use `run_all.py` to inspect instrumentation before
+   chord analysis and separation. Check the `.instrumentation.json` report for
+   the detected instrument families and routed profile. The standalone
+   transcriber defaults to the original audio. Add `--profile detailed`
    (or `run_all.py --transcription-profile detailed`)
    for six-source guitar and piano candidates. The four-source stems remain
    available for comparison. Compare suspect phrases against the mix and

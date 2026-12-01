@@ -11,7 +11,8 @@ from xml.etree import ElementTree as ET
 from score_analysis import notation_score
 from performance_midi import check_score_midi, read_performance_notes, write_note_midi
 from score_context import write_score_midi, write_score_xml
-from score_sheet import main as render_sheet, midi_timeline
+from score_sheet import (PEDAL_RETAKE_ANCHOR, draw_pedal_marks, load_pedal_glyph,
+                         main as render_sheet, midi_timeline, space_pedal_signs)
 from transcription_score import build_score, main as export_transcription, time_grid
 
 
@@ -180,6 +181,30 @@ class TranscriptionScoreTest(unittest.TestCase):
                             score_bars=timing["score_bars"])
             check_score_midi(xml, midi)
 
+    def test_changing_chords_share_one_triplet_bracket_per_beat_and_staff(self):
+        pitches = [(0, .75, 62), (0, .5, 74), (1/3, .5, 75), (.5, 1.5, 74),
+                   (0, .5, 50), (0, 1/6, 58), (.5, 1.5, 57),
+                   (1.5, 1.5 + 4/3, 72), (2, 3, 60), (2, 3, 65),
+                   (2+1/3, 2.5, 75), (2.5, 3, 74), (2.5+1/3, 3, 72)]
+        document = {"schema": "transcription-v1", "layout": "piano", "notes": [
+            {"start": start, "end": end, "midi": p, "stem": "mix"} for start, end, p in pitches]}
+        structure = {"downbeats": [0, 1.5, 3], "meter": 3, "reviewed_triplet_beats": [0, 2, 2.5]}
+        timing = {}
+        score = build_score(document, structure, "Shared bracket", timing=timing)
+        with TemporaryDirectory() as tmp:
+            xml = write_score_xml(score, Path(tmp) / "take.musicxml")
+            midi = xml.with_suffix(".mid")
+            write_note_midi(midi, timing["score_notes"], timing["grid"], {},
+                            score_bars=timing["score_bars"])
+            check_score_midi(xml, midi)
+            bar, next_bar = ET.parse(xml).findall("part/measure")
+            for staff in ("1", "2"):
+                self.assertEqual([mark.get("type") for event in bar.findall("note")
+                                  if event.findtext("staff") == staff
+                                  for mark in event.findall("notations/tuplet")], ["start", "stop"])
+            self.assertEqual([mark.get("type") for mark in next_bar.findall("note/notations/tuplet")],
+                             ["start", "stop", "start", "stop"])
+
     def test_layout_renderer_checks_an_existing_midi_without_rewriting_inputs(self):
         from mido import MidiFile
 
@@ -219,6 +244,9 @@ class TranscriptionScoreTest(unittest.TestCase):
         instrument = pretty_midi.Instrument(0)
         spans = [(0.25, 0.75, 45), (0.25, 0.75, 76), (0.375, 0.625, 79)]
         instrument.notes = [pretty_midi.Note(90, pitch, start, end) for start, end, pitch in spans]
+        controls = [(0.125, 127), (0.5, 96), (0.875, 0), (1.0, 127), (1.05, 0),
+                    (1.5, 127), (1.55, 0)]
+        instrument.control_changes = [pretty_midi.ControlChange(64, value, time) for time, value in controls]
         performance.instruments.append(instrument)
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "take.piano.mid"
@@ -232,6 +260,93 @@ class TranscriptionScoreTest(unittest.TestCase):
         self.assertEqual(len(xml.findall("part")), 1)
         self.assertEqual(xml.findtext("part/measure/attributes/staves"), "2")
         self.assertEqual({x.findtext("staff") for x in xml.findall(".//note[pitch]")}, {"1", "2"})
+        self.assertEqual([(cc.time, cc.value) for cc in track.control_changes], controls)
+        measure = xml.find("part/measure")
+        divisions = int(measure.findtext("attributes/divisions"))
+        groups = [d for d in measure.findall("direction") if d.find("direction-type/pedal") is not None]
+        self.assertEqual([(d.find("direction-type/pedal").get("type"), d.findtext("staff"),
+                           Fraction(int(d.findtext("offset")), divisions)) for d in groups],
+                         [("start", "2", Fraction(1, 4)), ("change", "2", Fraction(2)),
+                          ("stop", "2", Fraction(21, 10)), ("start", "2", Fraction(3)),
+                          ("stop", "2", Fraction(16, 5))])
+        self.assertTrue(all(d.find("direction-type/pedal").get("line") == "yes" for d in groups))
+        self.assertEqual([d.find("direction-type/pedal").get("sign") for d in groups],
+                         ["yes", "no", "no", "yes", "no"])
+        playback = []
+        for sound in measure.findall("sound[@damper-pedal]"):
+            level = sound.get("damper-pedal")
+            value = 127 if level == "yes" else 0 if level == "no" else round(float(level) * 127 / 100)
+            playback.append((int(sound.findtext("offset")) / divisions / 2, value))
+        self.assertEqual(playback, controls)
+
+    def test_attack_connection_edits_source_releases_and_keeps_attack_groups(self):
+        spans = [(0.02, .10, 72), (.03, .90, 76), (.20, .30, 47),
+                 (.50, .63, 74), (.75, 1.03, 72)]
+        document = {"schema": "transcription-v1", "notes": [
+            {"start": start, "end": end, "midi": pitch, "stem": "mix"}
+            for start, end, pitch in spans]}
+        structure = {"downbeats": [0, 2, 4], "bpm": 120, "meter": 4}
+        with TemporaryDirectory() as directory:
+            take = Path(directory) / "take.transcription.json"
+            take.write_text(json.dumps(document))
+            take.with_name("take.struct.json").write_text(json.dumps(structure))
+            args = ["transcription_score.py", str(take), "--piano-layout", "--connect-upper-attacks",
+                    "--no-rhythm-snap", "--no-pdf"]
+            with patch.object(sys, "argv", args), patch("score_sheet.export_previews"):
+                export_transcription()
+            updated = read_performance_notes(take.with_name("take.performance.mid"), document, 0)
+            check_score_midi(take.with_name("take.transcribed.musicxml"), take.with_name("take.transcribed.mid"))
+        for current, (start, _, pitch), end in zip(updated["notes"], spans, [.50, .50, .30, .75, 1.03]):
+            self.assertEqual(current["midi"], pitch)
+            self.assertAlmostEqual(current["start"], start, delta=.001)
+            self.assertAlmostEqual(current["end"], end, delta=.001)
+        grid = time_grid(structure, 2, 120, 4)
+        lead = import_module("08_score").transcription_melody(updated, None, grid)
+        self.assertEqual([event["midi"] for event in lead["notes"]], [76, 74, 72])
+
+    def test_short_pedal_symbols_have_clearance_in_the_engraved_svg(self):
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">'
+               '<g class="measure"><g class="pedal"><use xlink:href="#E651-a" '
+               'transform="translate(1000, 200) scale(0.72, 0.72)"/></g><g class="pedal">'
+               '<use xlink:href="#E655-a" transform="translate(980, 200) scale(0.72, 0.72)"/>'
+               '</g></g></svg>')
+        spaced = space_pedal_signs(svg)
+        self.assertIn("translate(780, 200)", spaced)
+        self.assertIn("translate(1200, 200)", spaced)
+
+    def test_rendered_pedal_retake_is_a_notch_in_the_same_line(self):
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg"><g class="system">'
+               '<g class="pedal"><rect x="100" y="200" width="1000" height="18"/>'
+               '<rect x="100" y="40" width="18" height="178"/></g>'
+               f'<g class="dir"><text x="700" y="400">{PEDAL_RETAKE_ANCHOR}</text></g>'
+               '</g></svg>')
+        result = draw_pedal_marks(svg)
+        self.assertNotIn(PEDAL_RETAKE_ANCHOR, result)
+        self.assertIn('L 610 209 L 700 109 L 790 209', result)
+        self.assertIn('width="18" height="178"', result)
+
+    def test_pedal_label_precedes_the_opening_hook_and_skips_continuations(self):
+        import verovio
+
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg"><g class="system">'
+               '<g class="staff"><path d="M0 60 L2000 60"/></g>'
+               '<g class="pedal"><rect x="600" y="200" width="800" height="18"/>'
+               '<rect x="600" y="40" width="18" height="178"/></g>'
+               '<g class="pedal id-1 spanning"><rect x="100" y="200" width="120" height="18"/>'
+               '<rect x="202" y="40" width="18" height="178"/></g></g></svg>')
+        toolkit = verovio.toolkit()
+        glyph = load_pedal_glyph(Path(toolkit.getResourcePath()), toolkit.getOptions()["font"])
+        result = ET.fromstring(draw_pedal_marks(svg, pedal_glyph=glyph))
+        label, = result.findall('.//{*}use[@class="pedal-start-label"]')
+        self.assertEqual(label.get("{http://www.w3.org/1999/xlink}href"), "#E650-score-pedal-start")
+        self.assertIsNotNone(result.find('.//{*}g[@id="E650-score-pedal-start"]/{*}path'))
+        bracket = result.find('.//{*}g[@class="pedal"]')
+        self.assertEqual(bracket.get("transform"), "translate(0, 365)")
+        transform = label.get("transform")
+        x = float(transform.split("(")[1].split(",")[0])
+        scale = float(transform.rsplit("(", 1)[1][:-1])
+        gx, _, width, _ = glyph[1]
+        self.assertAlmostEqual(x + scale * (gx + width), 546, places=2)
 
     def test_accidentals_follow_key_and_note_order_across_voices(self):
         notes = [{"start": start, "end": end, "midi": pitch, "stem": "mix"}

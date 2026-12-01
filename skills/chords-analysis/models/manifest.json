@@ -2,6 +2,22 @@
   "schema": 1,
   "_comment": "远程权重清单。所有 URL/sha256/大小在此集中维护;scripts/models.py 负责镜像、校验、续传与更新检查。新增模型只需加一个 model 条目。",
   "models": {
+    "yamnet-instrumentation": {
+      "purpose": "AudioSet instrument-family evidence before choosing separation",
+      "optional": true,
+      "source": "Qualcomm AI Hub YAMNet ONNX export v0.59.0",
+      "license": "MIT (Qualcomm model card)",
+      "artifacts": [
+        {
+          "kind": "checkpoint",
+          "file": "yamnet-onnx-float.zip",
+          "url": "https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/yamnet/releases/v0.59.0/yamnet-onnx-float.zip",
+          "sha256": "bda628207418bc59b6a371aef6180b53367707eaf7b8b8a7c683417000d1eea4",
+          "size": 13886830,
+          "size_mb": 13.9
+        }
+      ]
+    },
     "harmonix-all": {
       "purpose": "Structure model (all-in-one / Harmonix): segments, beats, downbeats, BPM, meter. Required for 01b_structure.py.",
       "optional": false,

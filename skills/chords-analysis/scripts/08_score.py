@@ -32,6 +32,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from performance_midi import check_score_midi, read_performance_notes, write_note_midi
+from rhythm_snap import upper_attack_groups
 from score_context import (QUALITY_TO_M21, add_harmony_context, add_key_context, key_positions,
                            split_label, write_score_xml)
 from score_grid import Grid, QUANT, insert_tied_duration, tempo_marks
@@ -76,7 +77,7 @@ def fold_into(midi, lo, hi):
     return midi
 
 
-def transcription_melody(document, source_sha256):
+def transcription_melody(document, source_sha256, attack_grid=None):
     """Find an upper-line candidate in notes belonging to the same recording."""
     if document.get("schema") != "transcription-v1":
         return {}
@@ -98,6 +99,9 @@ def transcription_melody(document, source_sha256):
         events = tracks.get(stem, [])
         if stem == "vocals":
             notes = events
+        elif attack_grid is not None:
+            groups = upper_attack_groups(events, attack_grid, attack_grid.triplet_beats(events))
+            notes = [max(group, key=lambda note: (note["midi"], note["velocity"])) for group in groups]
         else:
             notes = upper_line(events)
         if notes:
@@ -251,7 +255,8 @@ def build_score(doc, voices, materials, struct=None, with_harmony=True, stats=No
     melody_source = (voice_melody.get("source") or "voices") if melody else None
     melody_from_midi = False
     if (not melody or midi_first) and transcription:
-        candidate = transcription_melody(transcription, song.get("source_sha256"))
+        attack_grid = grid if midi_first and "upper_attack_connection" in st else None
+        candidate = transcription_melody(transcription, song.get("source_sha256"), attack_grid)
         if candidate:
             melody_notes = candidate["notes"]
             melody_source = candidate["source"]
@@ -469,7 +474,7 @@ def main():
     # chords.json 里的 downbeats 只是数量;真正的下拍时间序列在 struct.json
     merged = dict(doc.get("structure") or {})
     for k in ("downbeats", "beats", "tempo_curve", "tempo_range", "bpm", "meter", "meter_map",
-              "pickup", "reviewed_triplet_beats"):
+              "pickup", "reviewed_triplet_beats", "upper_attack_connection"):
         if k in struct:
             merged[k] = struct[k]
     outdir = Path(args.outdir)
