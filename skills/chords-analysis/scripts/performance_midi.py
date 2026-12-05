@@ -72,7 +72,7 @@ def check_score_midi(musicxml, midi, pickup_padding=0):
         raise ValueError(f"Score and MIDI note positions differ ({added} score-only, {missing} MIDI-only)")
 
 
-def write_note_midi(destination, notes, grid, analysis, score_bars=None, pedals=(), damper=()):
+def write_note_midi(destination, notes, grid, analysis, score_bars=None, pedals=(), damper=(), track_volumes=None):
     """Write note events expressed in recording seconds or engraved quarter notes."""
     from mido import Message, MetaMessage, MidiFile, MidiTrack, bpm2tempo, second2tick, tick2second
 
@@ -141,6 +141,8 @@ def write_note_midi(destination, notes, grid, analysis, score_bars=None, pedals=
     for channel, (stem, notes) in zip(channels, by_stem.items()):
         events = [(0, MetaMessage("track_name", name=stem)),
                   (0, Message("program_change", channel=channel, program=PROGRAMS.get(stem, 0)))]
+        if track_volumes and stem in track_volumes:
+            events.append((0, Message("control_change", channel=channel, control=7, value=track_volumes[stem])))
         for pedal in pedals_by_stem[stem]:
             events.extend((at_time(pedal[boundary]), Message("control_change", channel=channel, control=64, value=value))
                           for boundary, value in (("start", 127), ("end", 0)))

@@ -88,6 +88,7 @@ SCRIPTS=skills/chords-analysis/scripts
 ## 转写与谱面复核
 
 - 默认的 `auto` 模式使用本地 YAMNet 证据，在原音、四源和六源转写之间选择。可用 `--transcription-profile mix|standard|detailed` 手动指定。`--skip stems` 保留原音用于转写，节拍模型仍可能在内部使用分离。
+- 生成多轨回放 MIDI 时，用 FFmpeg 测量对齐分轨并匹配乐器间的相对响度。已有原时值 MIDI 可配合同一录音的转写和分轨，使用 `transcription_score.py --performance-midi take.mid --balance-stems` 重新校准。`*.mix-balance.json` 记录分轨测量值与各轨音量设置。
 - 安装 MuseScore Studio 后加 `--transcription-mscz` 可以导出可编辑工程。需要时用 `--musescore-bin` 或 `MUSESCORE_BIN` 指定程序。用 `--skip pdf` 跳过 PDF。
 - 如需更正小节线或指定混合拍号，可传 `--meter-map meters.json`。`changes` 数组条目示例为 `{"bar":17,"numerator":6,"denominator":8}`。从第 1 小节开始，按小节号递增。可选的 `downbeats` 数组按升序提供录音中的时间（秒）。
 

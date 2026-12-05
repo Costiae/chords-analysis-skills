@@ -88,6 +88,7 @@ The pipeline uses BTC-170 with madmom CNN+CRF when BTC weights are available, an
 ## Transcription and score review
 
 - The default `auto` profile uses local YAMNet evidence to select original-audio, four-source, or six-source transcription. Override it with `--transcription-profile mix|standard|detailed`. Use `--skip stems` to keep the original mix for transcription. The beat model may still use internal separation.
+- New multitrack playback MIDI uses the aligned stems and FFmpeg to match each instrument's relative loudness. Use `transcription_score.py --performance-midi take.mid --balance-stems` to recalibrate an existing take with its matching transcription and stems. `*.mix-balance.json` records reference levels and per-channel volume settings.
 - Add `--transcription-mscz` with MuseScore Studio installed to export an editable project. `--musescore-bin` or `MUSESCORE_BIN` selects the executable where needed. Use `--skip pdf` to omit PDFs.
 - Supply `--meter-map meters.json` for corrected barlines or mixed meter. Its `changes` array takes entries such as `{"bar":17,"numerator":6,"denominator":8}`. Start with bar 1 and use increasing bar numbers. An optional `downbeats` array supplies increasing recording times in seconds.
 

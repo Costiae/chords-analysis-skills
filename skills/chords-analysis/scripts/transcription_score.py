@@ -18,6 +18,8 @@ from tempfile import TemporaryDirectory
 import zipfile
 
 from i18n import add_language_argument, translator
+from mix_balance import (BALANCE_SUFFIX, aligned_audio, apply_track_volumes,
+                         estimate_mix_balance, read_track_volumes)
 from motif_rhythm import refine_motif_releases
 from performance_midi import (PERFORMANCE_SUFFIX, check_score_midi, piano_damper_events, read_performance_notes,
                               read_piano_pedal, write_note_midi, write_performance_edits)
@@ -389,6 +391,7 @@ def main():
     parser.add_argument("--connect-upper-attacks", action="store_true",
                         help="Write right-hand MIDI key releases at the next engraved attack")
     parser.add_argument("--no-rhythm-snap", action="store_true", help="Keep detected times when creating the source MIDI")
+    parser.add_argument("--balance-stems", action="store_true", help="Set MIDI track volumes from aligned audio stems")
     parser.add_argument("--bpm", type=float, default=120, help="Fallback quarter-note BPM (120)")
     parser.add_argument("--meter", type=int, default=4, help="Fallback beats per bar (4, quarter-note beat)")
     parser.add_argument("--mscz", action="store_true", help="Also export a native MuseScore project")
@@ -454,6 +457,8 @@ def main():
         work = Path(tempdir)
         staged_performance = None
         staged_structure = None
+        mix_report = {}
+        track_volumes = {}
         edits = []
         if not args.piano_midi:
             notes = document.get("notes") or []
@@ -549,11 +554,29 @@ def main():
                 staged_performance = work / "connected.mid"
                 write_performance_edits(midi_source, staged_performance, releases, performance_start,
                                         allow_release_extension=True)
+            auto_balance = args.performance_midi is None and bool(document.get("separations"))
+            if args.balance_stems or auto_balance:
+                playback_midi = staged_performance or performance
+                try:
+                    mix_report = estimate_mix_balance(playback_midi, aligned_audio(document, args.input.parent))
+                except (ImportError, OSError, subprocess.SubprocessError, ValueError) as exc:
+                    print(f"[WARN] Could not measure stem balance: {exc}", file=sys.stderr)
+                if mix_report:
+                    volumes = {stem: entry["cc7"] for stem, entry in mix_report["stems"].items()}
+                    balanced = work / "balanced.mid"
+                    apply_track_volumes(playback_midi, balanced, volumes)
+                    performance = outdir / f"{name}{PERFORMANCE_SUFFIX}"
+                    staged_performance = balanced
+                elif args.balance_stems:
+                    print("[WARN] Stem balance requires at least two usable aligned audio stems and FFmpeg",
+                          file=sys.stderr)
             if staged_performance is not None:
                 staged_structure = work / f"{name}{RHYTHM_STRUCT_SUFFIX}"
                 staged_structure.write_text(json.dumps(structure, ensure_ascii=False, indent=2) + "\n",
                                             encoding="utf-8")
-            document = read_performance_notes(staged_performance or performance, document, performance_start)
+            playback_midi = staged_performance or performance
+            track_volumes = read_track_volumes(playback_midi)
+            document = read_performance_notes(playback_midi, document, performance_start)
             if args.piano_layout:
                 if len({note["stem"] for note in document["notes"]}) != 1:
                     parser.error("--piano-layout expects a single transcribed instrument track")
@@ -572,7 +595,7 @@ def main():
         if args.piano_midi:
             score_notes = [{**note, "stem": "piano"} for note in score_notes]
         write_note_midi(temporary_midi, score_notes, timing["grid"], analysis,
-                        score_bars=bar_count, damper=damper)
+                        score_bars=bar_count, damper=damper, track_volumes=track_volumes)
         check_score_midi(temporary_score, temporary_midi, timing["grid"].pickup_padding)
         if staged_performance is not None:
             staged_performance.replace(performance)
@@ -580,6 +603,11 @@ def main():
             print(f"{performance} ({len(edits)} rhythm edits)", flush=True)
         temporary_score.replace(musicxml)
         temporary_midi.replace(midi)
+        if mix_report:
+            mix_report["source_sha256"] = source
+            balance = work / f"{name}{BALANCE_SUFFIX}"
+            balance.write_text(json.dumps(mix_report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            balance.replace(outdir / balance.name)
     print(musicxml, flush=True)
     from score_sheet import export_previews
 

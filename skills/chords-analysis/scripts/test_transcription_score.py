@@ -2,6 +2,7 @@ from pathlib import Path
 from importlib import import_module
 from fractions import Fraction
 import json
+import math
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -11,6 +12,7 @@ from xml.etree import ElementTree as ET
 from score_analysis import notation_score
 from performance_midi import check_score_midi, read_performance_notes, write_note_midi
 from score_context import write_score_midi, write_score_xml
+from mix_balance import apply_track_volumes, read_track_volumes, track_volume_map
 from score_sheet import (PEDAL_RETAKE_ANCHOR, draw_pedal_marks, load_pedal_glyph,
                          main as render_sheet, midi_timeline, space_pedal_signs)
 from transcription_score import build_score, main as export_transcription, time_grid
@@ -51,6 +53,26 @@ class LeadScoreTest(unittest.TestCase):
 
 
 class TranscriptionScoreTest(unittest.TestCase):
+    def test_stem_balance_matches_relative_levels_and_preserves_midi_notes(self):
+        from mido import MidiFile, MidiTrack
+
+        levels = track_volume_map({"piano": (-15, -35), "guitar": (-18, -33)})
+        self.assertEqual(levels["piano"], 100)
+        self.assertAlmostEqual(40 * math.log10(levels["guitar"] / 100), -5, delta=.1)
+        with TemporaryDirectory() as tmp:
+            source, dest = (Path(tmp) / name for name in ("dry.mid", "balanced.mid"))
+            grid = time_grid({}, 2, 120, 4)
+            notes = [{"start": .25, "end": .75, "midi": 65, "stem": "guitar", "velocity": .7},
+                     {"start": .0, "end": .7, "midi": 60, "stem": "piano", "velocity": .8}]
+            write_note_midi(source, notes, grid, {})
+            original = MidiFile(source)
+            apply_track_volumes(source, dest, levels)
+            self.assertEqual(read_track_volumes(dest), levels)
+            balanced = MidiFile(dest)
+            for before, after in zip(original.tracks, balanced.tracks):
+                self.assertEqual(before, MidiTrack(
+                    event for event in after if not (event.type == "control_change" and event.control == 7)))
+
     def test_source_midi_export_shares_the_inferred_rhythm_with_the_lead(self):
         from pretty_midi import PrettyMIDI
 

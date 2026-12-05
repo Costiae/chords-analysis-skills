@@ -100,6 +100,8 @@ def export_transcription(path, args, skip, audio=None, routing=None):
         command.extend(["--audio", str(audio)])
     if args.transcription_mscz:
         command.append("--mscz")
+    if args.balance_stems:
+        command.append("--balance-stems")
     if routing and routing["piano_solo"]:
         command.append("--piano-layout")
     if "rhythm-snap" in skip or (routing and routing["requested_profile"] == "auto"
@@ -121,6 +123,7 @@ def main():
     ap.add_argument("--transcription-mscz", action="store_true",
                     help="用已安装的 MuseScore 额外导出转写草稿工程 .transcribed.mscz")
     ap.add_argument("--musescore-bin", help="用于 PDF 和 MSCZ 导出的 MuseScore Studio 可执行文件")
+    ap.add_argument("--balance-stems", action="store_true", help="按对齐分轨的响度设置 MIDI 音量")
     ap.add_argument("--meter-map", type=Path, help="单个音频的 JSON 手动拍号表")
     ap.add_argument("--prepare-band", action="store_true",
                     help="分析音频后生成五件乐队编配所需的候选证据，并运行详细分轨")

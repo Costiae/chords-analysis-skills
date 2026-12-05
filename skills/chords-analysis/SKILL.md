@@ -181,6 +181,9 @@ If setup fails, report the error to the user; do not silently switch engines.
    `candidates` stores estimated notes before filtering. `notes` is the event
    list used to build per-stem and combined MIDI. Matching bass observations
    from 2c are reused at default thresholds. Treat the outputs as review drafts.
+   For newly generated multitrack playback, use the relative stem loudness
+   stored in `*.mix-balance.json`. Rebalance an existing performance MIDI
+   explicitly with `--balance-stems` and its matching transcription.
    For an existing single-piano performance MIDI, use `transcription_score.py`
    with `--piano-midi` to create the editable piano draft and its PDF preview.
 
