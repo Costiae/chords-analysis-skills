@@ -42,6 +42,7 @@ from pathlib import Path
 import numpy as np
 
 import harmony as H
+from i18n import add_language_argument, translator
 
 # ---------------------------------------------------------------- 常量
 
@@ -334,64 +335,72 @@ def find_tonicizations(chords, sections, breaks=None, key_changes=None):
 
 # ---------------------------------------------------------------- 输出
 
-def build_md(song, breaks, events, *, window=10., hop=4., threshold=.8, combined=False):
-    out = [f"# {song.get('title', '')} — 段内调性与离调", ""]
+def build_md(song, breaks, events, *, window=10., hop=4., threshold=.8, combined=False, lang=None):
+    tr = translator(lang)
+    out = [f"# {song.get('title', '')} — " + tr("Local Keys and Tonicizations", "段内调性与离调"), ""]
     kbs = song.get("key_by_section") or []
     if kbs:
-        out.append("- 段级调性(时长加权): " + ", ".join(
+        out.append(tr("- Section keys (weighted by duration): ", "- 段级调性(时长加权): ") + ", ".join(
             f"{k['key']} {k['seconds']}s" for k in kbs))
-    out.append(f"- 全局 key **只是摘要,不是分析单位**: {song.get('key')}"
-               + ("(ambiguous)" if song.get("key_ambiguous") else ""))
-    method = f"窗口 {window:g}s / 步长 {hop:g}s，覆盖率低于 {threshold:g} 且连续两个窗口记为缺口。"
-    out.append(f"- 方法：{method}")
+    out.append(tr("- Overall key summary: {key}", "- 全局调性摘要: {key}", key=song.get("key"))
+               + (tr(" (ambiguous)", "（不明确）") if song.get("key_ambiguous") else ""))
+    method = tr("Window {window:g}s, hop {hop:g}s. Two consecutive windows below {threshold:g} coverage form a gap.",
+                "窗口 {window:g}s / 步长 {hop:g}s，覆盖率低于 {threshold:g} 且连续两个窗口记为缺口。",
+                window=window, hop=hop, threshold=threshold)
+    out.append(f"- {tr('Method', '方法')}: {method}")
     out.append("")
     if song.get("key_changes"):
-        out.extend(["## 段界转调候选", ""])
+        out.extend([tr("## Modulation Candidates at Section Boundaries", "## 段界转调候选"), ""])
         for change in song["key_changes"]:
             out.append(f"- {change['time']:.2f}s · {change['from']} → {change['to']} "
-                       f"（段内证据至 {change['evidence_end']:.2f}s）")
+                       + tr("(evidence through {end:.2f}s)", "（段内证据至 {end:.2f}s）",
+                            end=change["evidence_end"]))
         out.append("")
     if combined:
-        out = ["## 段内调性核验", "", method, ""]
+        out = [tr("## Local Key Audit", "## 段内调性核验"), "", method, ""]
     level = "###" if combined else "##"
-    out.append(f"{level} 段级调性覆盖缺口")
+    out.append(f"{level} {tr('Section Key Coverage Gaps', '段级调性覆盖缺口')}")
     out.append("")
     if breaks:
-        out.append("| 起 | 止 | 段 | 段级 key | 段覆盖率 | 最差窗口 | 局部最佳 | 局部覆盖率 | 关系 |")
+        out.append(tr("| Start | End | Section | Section key | Coverage | Lowest window | Best local key | Local coverage | Relation |",
+                      "| 起 | 止 | 段 | 段级 key | 段覆盖率 | 最差窗口 | 局部最佳 | 局部覆盖率 | 关系 |"))
         out.append("|---|---|---|---|---|---|---|---|---|")
         for b in breaks:
             if not b.get("alt_reliable"):
-                rel = "过渡/半音段落"
+                rel = tr("Transition / chromatic passage", "过渡/半音段落")
             elif b["relation"] == "departure":
-                rel = "**局部调性变化候选**"
+                rel = tr("**Local key change candidate**", "**局部调性变化候选**")
             else:
-                rel = "相对大小调(同音集)"
+                rel = tr("Relative major/minor", "相对大小调(同音集)")
             out.append(f"| {b['start']:.1f}s | {b['end']:.1f}s | {b['section']} | "
                        f"{b['section_key']} | {b['coverage']:.2f} | "
                        f"{b['worst_start']:.1f}s ({b['worst_coverage']:.2f}) | "
                        f"{b['alt_key']} | {b['alt_coverage']:.2f} | {rel} |")
     else:
-        out.append("(无:段级 key 在整个段落内都能解释和弦)")
+        out.append(tr("(No coverage gaps detected.)", "(未发现段级调性覆盖缺口。)"))
     out.append("")
-    out.append(f"> 区间边界来自 {window:g}s 窗口；`最差窗口` 是覆盖率最低的那个窗口的起点，")
-    out.append("> 更接近真实转折点。")
+    out.append(tr("> Gap boundaries use {window:g}s windows. The lowest-coverage window start is a guide to the turning point.",
+                  "> 区间边界来自 {window:g}s 窗口。最差窗口的起点可作为转折点的参考。",
+                  window=window))
     out.append("")
-    out.append(f"{level} 属方向的离调 / 转调事件")
+    out.append(f"{level} {tr('Dominant Resolutions and Tonicizations', '属方向的离调 / 转调事件')}")
     out.append("")
-    out.append("| 时间 | 段 | 依据调 | 属 → 目标 | 目标级数 | 目标调 | 强度 | 回主音 | 判定 |")
+    out.append(tr("| Time | Section | Context key | Dominant → Target | Degree | Target key | Strength | Return to tonic | Classification |",
+                  "| 时间 | 段 | 依据调 | 属 → 目标 | 目标级数 | 目标调 | 强度 | 回主音 | 判定 |"))
     out.append("|---|---|---|---|---|---|---|---|---|")
     for e in events:
         back = "-" if e["back_to_tonic"] is None else f"{e['back_to_tonic']:.1f}s"
-        src = f"段级,缺口内→{e['local_hint']}" if e.get("in_break") else "段级"
+        src = (tr("section, in gap → {key}", "段级，缺口内 → {key}", key=e["local_hint"])
+               if e.get("in_break") else tr("section", "段级"))
         out.append(f"| {e['time']:.1f}s | {e['section']} | {e['section_key']} ({src}) | "
                    f"{e['from']} → {e['to']} | {e['degree']} | {e['target_key']} | "
                    f"{e['strength']} | {back} | {e['kind']} |")
     out.append("")
     if combined:
         return "\n".join(out) + "\n"
-    out.append("## 3. 按段的离调方向")
+    out.append(tr("## Tonicization Targets by Section", "## 按段的离调方向"))
     out.append("")
-    out.append("| 段 | 段级 key | 方向(级数) | 事件数 |")
+    out.append(tr("| Section | Section key | Target degree | Events |", "| 段 | 段级 key | 方向(级数) | 事件数 |"))
     out.append("|---|---|---|---|")
     by_sec = {}
     for e in events:
@@ -407,7 +416,7 @@ def build_md(song, breaks, events, *, window=10., hop=4., threshold=.8, combined
     return "\n".join(out) + "\n"
 
 
-def process(path: Path, outdir: Path, window, hop, threshold, min_strength, json_only=False):
+def process(path: Path, outdir: Path, window, hop, threshold, min_strength, json_only=False, *, lang=None):
     doc = json.loads(path.read_text(encoding="utf-8"))
     song = doc.get("song") or {}
     song.setdefault("title", path.name.replace(".chords.json", ""))
@@ -422,7 +431,7 @@ def process(path: Path, outdir: Path, window, hop, threshold, min_strength, json
 
     name = path.name.replace(".chords.json", "")
     if not json_only:
-        md = build_md(song, breaks, events, window=window, hop=hop, threshold=threshold)
+        md = build_md(song, breaks, events, window=window, hop=hop, threshold=threshold, lang=lang)
         (outdir / f"{name}.localkeys.md").write_text(md, encoding="utf-8")
     payload = {"schema": "localkeys-v1", "window": window, "hop": hop,
                "threshold": threshold, "breaks": breaks, "events": events,
@@ -431,8 +440,10 @@ def process(path: Path, outdir: Path, window, hop, threshold, min_strength, json
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
     print(f"[{name}] breaks={len(breaks)} events={len(events)}")
+    tr = translator(lang)
     for b in breaks:
-        flag = "" if b.get("alt_reliable") else "  (替代调不可靠:过渡/半音)"
+        flag = "" if b.get("alt_reliable") else tr(
+            "  (uncertain alternative: transition / chromatic)", "  (替代调不可靠:过渡/半音)")
         print(f"   gap {b['start']:6.1f}-{b['end']:6.1f}s  {b['section_key']} "
               f"cov={b['coverage']:.2f} -> {b['alt_key']} cov={b['alt_coverage']:.2f} "
               f"[{b['relation']}]{flag}")
@@ -455,6 +466,7 @@ def main():
     ap.add_argument("--threshold", type=float, default=0.8)
     ap.add_argument("--min-strength", default="weak", choices=["weak", "strong"])
     ap.add_argument("--json-only", action="store_true", help="Keep data for the combined report")
+    add_language_argument(ap)
     args = ap.parse_args()
     src = Path(args.chords)
     if not src.exists():
@@ -462,7 +474,7 @@ def main():
         sys.exit(1)
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
-    process(src, outdir, args.window, args.hop, args.threshold, args.min_strength, args.json_only)
+    process(src, outdir, args.window, args.hop, args.threshold, args.min_strength, args.json_only, lang=args.lang)
 
 
 if __name__ == "__main__":

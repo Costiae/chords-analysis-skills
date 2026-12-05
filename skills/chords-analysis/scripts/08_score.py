@@ -31,6 +31,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from i18n import add_language_argument, translator
 from performance_midi import check_score_midi, read_performance_notes, write_note_midi
 from rhythm_snap import upper_attack_groups
 from score_context import (QUALITY_TO_M21, add_harmony_context, add_key_context, key_positions,
@@ -227,7 +228,7 @@ def chord_pitches(label, lo, hi):
 # ---------------------------------------------------------------- 写谱
 
 def build_score(doc, voices, materials, struct=None, with_harmony=True, stats=None,
-                transcription=None, timing=None, midi_first=False):
+                transcription=None, timing=None, midi_first=False, *, lang=None):
     from music21 import chord, clef, metadata, meter, note, stream
 
     st = struct or doc.get("structure") or {}
@@ -302,7 +303,8 @@ def build_score(doc, voices, materials, struct=None, with_harmony=True, stats=No
         })
 
     score = stream.Score()
-    score.metadata = metadata.Metadata(title=f"{song.get('title') or 'Music'} (分析总谱)")
+    caption = translator(lang)("Harmony Review Score", "分析总谱")
+    score.metadata = metadata.Metadata(title=f"{song.get('title') or 'Music'} ({caption})")
     score.metadata.addContributor(metadata.Contributor(name="chords-analysis", role="arranger"))
     parts = []
 
@@ -449,7 +451,9 @@ def main():
     ap.add_argument("--no-harmony-part", action="store_true")
     ap.add_argument("--no-pdf", action="store_true", help="Skip the PDF previews")
     ap.add_argument("--musescore-bin", help="MuseScore Studio executable for PDF previews")
+    add_language_argument(ap)
     args = ap.parse_args()
+    tr = translator(args.lang)
 
     src = Path(args.chords)
     if not src.exists():
@@ -497,7 +501,7 @@ def main():
         score = build_score(doc, voices, mats, struct=merged,
                             with_harmony=not args.no_harmony_part,
                             stats=score_stats, transcription=transcription, timing=timing,
-                            midi_first=bool(args.performance_midi))
+                            midi_first=bool(args.performance_midi), lang=args.lang)
     except Exception as e:
         import traceback
         traceback.print_exc()
@@ -510,8 +514,9 @@ def main():
     lead_mid_path = outdir / f"{name}.lead.mid"
     xml_files = []
 
-    lead_caption = ("功能谱 · 旋律候选" if (score_stats.get("melody_source") or "").startswith("transcription-")
-                    else "功能谱")
+    lead_caption = (tr("Lead Sheet · Melody Candidate", "功能谱 · 旋律候选")
+                    if (score_stats.get("melody_source") or "").startswith("transcription-")
+                    else tr("Lead Sheet", "功能谱"))
     grid = timing["grid"]
 
     def export_notation_pair(notation, xml_path, midi_path, notes):
@@ -538,7 +543,8 @@ def main():
         except Exception as e:
             print(f"lead export failed: {e}", file=sys.stderr)
     else:
-        print(f"[{name}] 功能谱跳过，缺少可记谱的旋律音符", file=sys.stderr)
+        print(f"[{name}] " + tr("Lead sheet skipped: no engravable melody notes.",
+                                "功能谱跳过，缺少可记谱的旋律音符"), file=sys.stderr)
 
     try:
         export_notation_pair(score, full_path, mid_path, timing["notes"])
@@ -575,13 +581,13 @@ def main():
     original = args.audio or Path(doc.get("song", {}).get("source_file") or "")
     original = original if original.is_file() else None
     for xml, midi, caption in ((lead_path, lead_mid_path, lead_caption),
-                               (full_path, mid_path, "和声分析示意谱")):
+                               (full_path, mid_path, tr("Harmony Review Score", "和声分析示意谱"))):
         if xml not in xml_files:
             continue
         files = export_previews(xml, midi=midi if midi.is_file() else None,
                                 audio=original, audio_map=timing["audio_map"], midi_start_q=timing["midi_start_q"],
                                 title=f"{name} · {caption}", recording_name=name,
-                                pdf=not args.no_pdf, musescore_bin=args.musescore_bin)
+                                pdf=not args.no_pdf, musescore_bin=args.musescore_bin, lang=args.lang)
         summary["files"].extend(str(path) for path in files)
     if lead_path in xml_files:
         summary["files"].append(str(lead_mid_path))

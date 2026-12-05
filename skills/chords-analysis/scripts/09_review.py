@@ -26,6 +26,8 @@ from pathlib import Path
 
 import numpy as np
 
+from i18n import add_language_argument, language_for, translator
+
 PX_PER_SEC = 8.0
 MARGIN_L = 130
 MARGIN_R = 20
@@ -108,7 +110,9 @@ REVIEW_CSS = """
 """
 
 
-def build_html(chords_doc, voices, materials, struct, px, drums=None, *, embedded=False):
+def build_html(chords_doc, voices, materials, struct, px, drums=None, *, embedded=False, lang=None):
+    lang = language_for(lang)
+    tr = translator(lang)
     song = chords_doc.get("song") or {}
     chords = chords_doc.get("chords") or []
     segs = (chords_doc.get("structure") or {}).get("segments") or []
@@ -169,20 +173,21 @@ def build_html(chords_doc, voices, materials, struct, px, drums=None, *, embedde
         add(f'<title>{esc(label)} {a:.1f}-{b:.1f}s {esc(k)}</title>')
 
     # 鼓 onset 参考轨
-    add(f'<text x="8" y="{y_drum+11}" fill="#546e7a">鼓 onset</text>')
-    add(f'<text x="8" y="{y_drum+22}" fill="#90a4ae">参考 · 非音符</text>')
+    add(f'<text x="8" y="{y_drum+11}" fill="#546e7a">{tr("Drum onsets", "鼓 onset")}</text>')
+    add(f'<text x="8" y="{y_drum+22}" fill="#90a4ae">{tr("Timing reference", "参考 · 非音符")}</text>')
     add(f'<rect x="{x0}" y="{y_drum}" width="{x(duration)-x0:.1f}" height="{h_drum}" '
         f'fill="#fafafa" stroke="#eeeeee"/>')
+    frequency = {"low": tr("low", "低频"), "mid": tr("mid", "中频"), "high": tr("high", "高频")}
     for t, kind in (drums or []):
         if t > duration:
             continue
         color = {"low": "#6d4c41", "high": "#ef6c00", "mid": "#a1887f"}[kind]
         add(f'<line x1="{x(t):.1f}" y1="{y_drum+3}" x2="{x(t):.1f}" y2="{y_drum+h_drum-3}" '
             f'stroke="{color}" stroke-width="2"/>')
-        add(f'<title>drum onset {t:.2f}s ({kind})</title>')
+        add(f'<title>{tr("Drum onset", "鼓点")} {t:.2f}s ({frequency[kind]})</title>')
 
     # 和弦轨
-    add(f'<text x="8" y="{y_chord+16}" fill="#546e7a">和弦</text>')
+    add(f'<text x="8" y="{y_chord+16}" fill="#546e7a">{tr("Chords", "和弦")}</text>')
     for c in chords:
         a, b = float(c["start"]), float(c["end"])
         if b - a <= 0:
@@ -197,14 +202,14 @@ def build_html(chords_doc, voices, materials, struct, px, drums=None, *, embedde
         w = (b - a) * px
         if w > 30 and c["label"] != "N":
             add(f'<text x="{x(a)+2:.1f}" y="{y_chord+16}" fill="#01579b">{esc(c["label"])}</text>')
-        tip = f'{c["label"]} {a:.1f}-{b:.1f}s bar {c.get("bar") or "-"}'
+        tip = f'{c["label"]} {a:.1f}-{b:.1f}s {tr("bar", "小节")} {c.get("bar") or "-"}'
         if conflict:
-            tip += " (conflict)"
+            tip += tr(" (conflict)", "（冲突）")
         add(f'<title>{esc(tip)}</title>')
 
     # 旋律轨
-    add(f'<text x="8" y="{y_mel+16}" fill="#546e7a">旋律</text>')
-    add(f'<text x="8" y="{y_mel+32}" fill="#90a4ae">自动 · 红色=八度修正</text>')
+    add(f'<text x="8" y="{y_mel+16}" fill="#546e7a">{tr("Melody", "旋律")}</text>')
+    add(f'<text x="8" y="{y_mel+32}" fill="#90a4ae">{tr("Red: octave corrected", "自动 · 红色=八度修正")}</text>')
     for n in melody:
         m = int(n["midi"])
         fixed = not (MELODY_LO <= m <= MELODY_HI)
@@ -213,11 +218,12 @@ def build_html(chords_doc, voices, materials, struct, px, drums=None, *, embedde
         add(f'<rect x="{x(float(n["start"])):.1f}" y="{yy:.1f}" '
             f'width="{max(1.5, (float(n["end"])-float(n["start"]))*px):.1f}" height="4" '
             f'rx="1" fill="{"#c62828" if fixed else "#1565c0"}"/>')
-        add(f'<title>{esc(n.get("name", m))} {float(n["start"]):.2f}s{"" if not fixed else " (octave-corrected)"}</title>')
+        correction = tr(" (octave-corrected)", "（八度修正）") if fixed else ""
+        add(f'<title>{esc(n.get("name", m))} {float(n["start"]):.2f}s{correction}</title>')
 
     # 低音轨
-    add(f'<text x="8" y="{y_bass+16}" fill="#546e7a">低音</text>')
-    add(f'<text x="8" y="{y_bass+32}" fill="#90a4ae">自动 · 转位依据</text>')
+    add(f'<text x="8" y="{y_bass+16}" fill="#546e7a">{tr("Bass", "低音")}</text>')
+    add(f'<text x="8" y="{y_bass+32}" fill="#90a4ae">{tr("Inversion evidence", "自动 · 转位依据")}</text>')
     for n in bass:
         m = int(n["midi"])
         mf = fold_into(m, BASS_LO, BASS_HI)
@@ -262,39 +268,41 @@ def build_html(chords_doc, voices, materials, struct, px, drums=None, *, embedde
             f"<td>{esc(direction)}</td>"
             f"<td>{esc(m.get('end_chord', '-'))} ({esc(m.get('end_degree', '-'))})</td></tr>")
 
-    heading = "" if embedded else f"<h1>{esc(song.get('title', ''))} · 人工核对页</h1>"
+    chord_count = sum(c["label"] != "N" for c in chords)
+    summary = tr(
+        "Chords {chords} (conflicts in orange) · Melody notes {melody} · Bass notes {bass} · "
+        "Drum onsets {drums} (timing reference) · {scale:.0f}px/s",
+        "和弦 {chords} 个（冲突标橙）· 旋律 {melody} 音 · 低音 {bass} 音 · "
+        "鼓点 {drums} 个（仅供时间参考）· 横轴 {scale:.0f}px/秒",
+        chords=chord_count, melody=len(melody), bass=len(bass), drums=len(drums or []), scale=px)
+    heading = "" if embedded else f"<h1>{esc(song.get('title', ''))} · {tr('Review Overview', '人工核对页')}</h1>"
     content = f"""<div class="note-overview">
 {heading}
-<div class="meta">
- 识别层：和弦 {len([c for c in chords if c['label']!='N'])} 个（冲突标橙）·
- 旋律 {len(melody)} 音 · 低音 {len(bass)} 音 · 鼓 onset {len(drums or [])} 个（仅参考）·
- 横轴 {px:.0f}px/秒
-</div>
+<div class="meta">{esc(summary)}</div>
 <div class="legend">
- <span><i class="sw" style="background:#e1f5fe;border:1px solid #b3e5fc"></i>和弦</span>
- <span><i class="sw" style="background:#ffe0b2;border:1px solid #f57c00"></i>两引擎冲突</span>
- <span><i class="sw" style="background:#1565c0"></i>旋律</span>
- <span><i class="sw" style="background:#c62828"></i>八度修正</span>
- <span><i class="sw" style="background:#2e7d32"></i>低音</span>
- <span><i class="sw" style="background:#6d4c41"></i>鼓 onset 低频</span>
- <span><i class="sw" style="background:#ef6c00"></i>鼓 onset 高频</span>
+ <span><i class="sw" style="background:#e1f5fe;border:1px solid #b3e5fc"></i>{tr('Chords', '和弦')}</span>
+ <span><i class="sw" style="background:#ffe0b2;border:1px solid #f57c00"></i>{tr('Detector conflict', '两引擎冲突')}</span>
+ <span><i class="sw" style="background:#1565c0"></i>{tr('Melody', '旋律')}</span>
+ <span><i class="sw" style="background:#c62828"></i>{tr('Octave correction', '八度修正')}</span>
+ <span><i class="sw" style="background:#2e7d32"></i>{tr('Bass', '低音')}</span>
+ <span><i class="sw" style="background:#6d4c41"></i>{tr('Low-frequency drum onsets', '鼓 onset 低频')}</span>
+ <span><i class="sw" style="background:#ef6c00"></i>{tr('High-frequency drum onsets', '鼓 onset 高频')}</span>
 </div>
-<div class="timeline" tabindex="0" aria-label="和弦、音符与鼓点时间轴">{svg}</div>
+<div class="timeline" tabindex="0" aria-label="{tr('Timeline of chords, notes, and drum onsets', '和弦、音符与鼓点时间轴')}">{svg}</div>
 <div class="sections"><table>
-<thead><tr><th>段</th><th>时间</th><th>材料</th><th>段级调</th><th>旋律走向</th><th>收束</th></tr></thead>
+<thead><tr><th>{tr('Section', '段')}</th><th>{tr('Time', '时间')}</th><th>{tr('Material', '材料')}</th>
+<th>{tr('Section key', '段级调')}</th><th>{tr('Melody direction', '旋律走向')}</th><th>{tr('Ending', '收束')}</th></tr></thead>
 <tbody>{''.join(rows)}</tbody></table></div>
-<p class="note">
- 读法：和弦冲突（橙）优先人工复核；旋律红条是被八度折返修正的音，若听觉上不对，说明该处
- 八度判定错了；低音是转位（斜杠和弦）的唯一依据。<br>
- 本页只画识别结果，不画由和弦符号生成的和声声部（那部分在 <code>.score.musicxml</code> 里，
- 已在声部名标注 generated）。
-</p>
+<p class="note">{tr(
+    "Review orange chord conflicts first. Red melody marks indicate octave corrections. "
+    "Bass notes provide evidence for slash-chord inversions.",
+    "优先核对橙色和弦冲突。旋律红条表示八度修正。低音提供斜杠和弦的转位依据。")}</p>
 </div>"""
     if embedded:
         return content
     return f"""<!doctype html>
-<html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{esc(song.get('title',''))} · 人工核对</title>
+<html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc(song.get('title',''))} · {tr('Review', '人工核对')}</title>
 <style>body{{font-family:"Segoe UI","Microsoft YaHei",sans-serif;margin:0}}{REVIEW_CSS}</style>
 </head><body>{content}</body></html>"""
 
@@ -328,6 +336,7 @@ def main():
     ap.add_argument("--outdir", default="out")
     ap.add_argument("--px", type=float, default=PX_PER_SEC, help="pixels per second")
     ap.add_argument("--drums", default=None, help="demucs drums stem (auto-detected if omitted)")
+    add_language_argument(ap)
     args = ap.parse_args()
 
     src = Path(args.chords)
@@ -353,7 +362,7 @@ def main():
 
     drums = load_review_drums(voices, vp.parent, outdir, name, args.drums) if use_voices or args.drums else []
 
-    page = build_html(doc, voices, mats, struct, args.px, drums=drums)
+    page = build_html(doc, voices, mats, struct, args.px, drums=drums, lang=args.lang)
     out = outdir / f"{name}.review.html"
     out.write_text(page, encoding="utf-8")
     print(f"[{name}] -> {out}")

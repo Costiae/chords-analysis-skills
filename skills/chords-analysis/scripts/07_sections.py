@@ -34,6 +34,7 @@ from typing import Optional
 import numpy as np
 
 import harmony as H
+from i18n import add_language_argument, translator
 
 MIN_MELODY_SEC = 2.0      # 少于此秒数,旋律相似度不可用
 PHRASE_GAP = 0.7          # 乐句切分间隔(秒)
@@ -205,16 +206,21 @@ def melody_stats(notes, a, b):
     }
 
 
-def direction_text(m):
+def direction_text(m, lang=None):
+    tr = translator(lang)
     if not m.get("notes"):
-        return "未提取"
+        return tr("Unavailable", "未提取")
     s = m.get("slope_per_10s")
     if s is None:
-        return "样本不足"
-    tag = "上行" if s > 1.5 else ("下行" if s < -1.5 else "平稳/环绕")
+        return tr("Insufficient notes", "样本不足")
+    tag = tr("Level / circling", "平稳/环绕")
+    if s > 1.5:
+        tag = tr("Rising", "上行")
+    elif s < -1.5:
+        tag = tr("Falling", "下行")
     txt = f"{tag} {s:+.1f} st/10s"
     if m.get("sung", 0) < 6.0:
-        txt += " (样本少)"
+        txt += tr(" (sparse notes)", " (样本少)")
     return txt
 
 
@@ -375,15 +381,18 @@ def pre_chorus_candidates(segs):
 
 # ---------------------------------------------------------------- 输出
 
-def build_md(song, segs, groups, pcs, *, combined=False):
-    out = ["## 乐段材料与旋律方向" if combined else
-           f"# {song.get('title', '')} — 乐段材料与旋律方向", ""]
+def build_md(song, segs, groups, pcs, *, combined=False, lang=None):
+    tr = translator(lang)
+    title = tr("Section Material and Melodic Direction", "乐段材料与旋律方向")
+    out = [f"## {title}" if combined else f"# {song.get('title', '')} — {title}", ""]
     heading = "###" if combined else "##"
-    out.append("> 材料号由**旋律(移调不变)+ 和弦级数**聚类得到,标签只用于最后对照。")
+    out.append(tr("> Material groups use transposition-invariant melody and chord degrees. Section labels are used for comparison.",
+                  "> 材料号由移调不变的旋律轮廓和和弦级数聚类得到。段落标签用于对照。"))
     out.append("")
-    out.append(f"{heading} 乐段材料表")
+    out.append(f"{heading} {tr('Material by Section', '乐段材料表')}")
     out.append("")
-    out.append("| # | 时间 | 模型标签 | 材料 | 调 | 旋律 | 均值音高 | 走向 | 乐句↑/↓ | 收束 |")
+    out.append(tr("| # | Time | Model label | Material | Key | Melody | Mean pitch | Direction | Phrases ↑/↓ | Ending |",
+                  "| # | 时间 | 模型标签 | 材料 | 调 | 旋律 | 均值音高 | 走向 | 乐句↑/↓ | 收束 |"))
     out.append("|---|---|---|---|---|---|---|---|---|---|")
     for s in segs:
         m = s["melody"]
@@ -391,37 +400,39 @@ def build_md(song, segs, groups, pcs, *, combined=False):
         phr = f"{up}/{dn}" if m.get("phrases") else "-"
         out.append(f"| {s['index']} | {s['start']:.1f}–{s['end']:.1f}s | {s['label']} | "
                    f"**{s['material']}** | {s['key']} | {m.get('sung', 0):.1f}s | "
-                   f"{m.get('mean_note', '-')} | {direction_text(m)} | {phr} | "
-                   f"{s['end_chord']}（{s['end_degree']}） |")
+                   f"{m.get('mean_note', '-')} | {direction_text(m, lang)} | {phr} | "
+                   f"{s['end_chord']} ({s['end_degree']}) |")
     out.append("")
-    out.append(f"{heading} 材料分组")
+    out.append(f"{heading} {tr('Material Groups', '材料分组')}")
     out.append("")
     for g in groups:
         members = [segs[i] for i in g["members"]]
         labels = Counter(m["label"] for m in members)
         keys = Counter(m["key"] for m in members)
-        out.append(f"{heading}# 材料 {g['id']}（{len(members)} 段，{sum(m['duration'] for m in members):.1f}s）")
+        out.append(f"{heading}# " + tr("Material {id} ({count} sections, {duration:.1f}s)",
+                                       "材料 {id}（{count} 段，{duration:.1f}s）",
+                                       id=g["id"], count=len(members), duration=sum(m["duration"] for m in members)))
         out.append("")
-        out.append("- 乐段: " + ", ".join(
+        out.append(tr("- Sections: ", "- 乐段: ") + ", ".join(
             f"#{m['index']} {m['start']:.0f}–{m['end']:.0f}s({m['label']})" for m in members))
-        out.append("- 模型标签: " + ", ".join(f"{k}×{v}" for k, v in labels.items()))
-        out.append("- 调: " + ", ".join(f"{k}×{v}" for k, v in keys.items()))
-        out.append("- 旋律走向: " + "; ".join(
-            f"#{m['index']} {direction_text(m['melody'])}" for m in members))
-        out.append("- 收束级数: " + ", ".join(
+        out.append(tr("- Model labels: ", "- 模型标签: ") + ", ".join(f"{k}×{v}" for k, v in labels.items()))
+        out.append(tr("- Keys: ", "- 调: ") + ", ".join(f"{k}×{v}" for k, v in keys.items()))
+        out.append(tr("- Melody direction: ", "- 旋律走向: ") + "; ".join(
+            f"#{m['index']} {direction_text(m['melody'], lang)}" for m in members))
+        out.append(tr("- Ending degrees: ", "- 收束级数: ") + ", ".join(
             f"#{m['index']} {m['end_degree']}" for m in members))
         out.append("")
-    out.append(f"{heading} 标签 × 材料（同一标签用了几个材料）")
+    out.append(f"{heading} {tr('Section Labels × Material', '标签 × 材料')}")
     out.append("")
     labels = sorted({s["label"] for s in segs})
     mats = [g["id"] for g in groups]
-    out.append("| 标签 | " + " | ".join(mats) + " | 合计 |")
+    out.append(tr("| Label | ", "| 标签 | ") + " | ".join(mats) + tr(" | Total |", " | 合计 |"))
     out.append("|---|" + "---|" * len(mats) + "---|")
     for lab in labels:
         row = [sum(1 for s in segs if s["label"] == lab and s["material"] == m) for m in mats]
         out.append(f"| {lab} | " + " | ".join(str(x) if x else "" for x in row) + f" | {sum(row)} |")
     out.append("")
-    out.append(f"{heading} 跨标签复用")
+    out.append(f"{heading} {tr('Reuse Across Section Labels', '跨标签复用')}")
     out.append("")
     reused = []
     for g in groups:
@@ -430,45 +441,50 @@ def build_md(song, segs, groups, pcs, *, combined=False):
             reused.append((g, labs))
     if reused:
         for g, labs in reused:
-            out.append(f"- **材料 {g['id']}** 同时用于 " + ", ".join(
-                f"`{k}`×{v}" for k, v in labs.items()) + "：" + ", ".join(
+            out.append(tr("- **Material {id}** occurs under ", "- **材料 {id}** 同时用于 ", id=g["id"])
+                       + ", ".join(f"`{k}`×{v}" for k, v in labs.items()) + ": " + ", ".join(
                 f"#{i} {segs[i]['start']:.0f}s" for i in g["members"]))
     else:
-        out.append("(无:每个材料只出现在一个标签下)")
+        out.append(tr("(Each material occurs under one section label.)", "(每个材料只出现在一个标签下。)"))
+    out.append("")
+    out.append(f"{heading} {tr('Pre-Chorus Candidates', '前副歌候选')}")
     out.append("")
     if pcs:
-        out.append(f"{heading} 前副歌候选（模型可能并进 verse）")
-        out.append("")
-        out.append("| # | 时间 | 模型标签 | 时长 | 收束 | 下一段 | 材料 | 强度 |")
+        out.append(tr("| # | Time | Model label | Duration | Ending | Next section | Material | Strength |",
+                      "| # | 时间 | 模型标签 | 时长 | 收束 | 下一段 | 材料 | 强度 |"))
         out.append("|---|---|---|---|---|---|---|---|")
         for p in pcs:
             out.append(f"| {p['index']} | {p['start']:.1f}–{p['end']:.1f}s | {p['label']} | "
-                       f"{p['duration']:.1f}s | {p['end_chord']}（{p['end_degree']}） | "
+                       f"{p['duration']:.1f}s | {p['end_chord']} ({p['end_degree']}) | "
                        f"chorus @{p['next']:.1f}s | {p['material']} | {p['strength']} |")
         out.append("")
-        out.append(f"> 判定:紧接副歌 + 收束在属功能 + 材料唯一。`strong` = 短于副歌中位数"
-                   f"({pcs[0]['chorus_median']}s)的 75%;`weak` = 长度与副歌相当,"
-                   f"更像 verse 的尾段而不是独立前副歌。")
+        out.append(tr("> Candidates use unique material and end on a dominant before the chorus. "
+                      "`strong` means shorter than 75% of the median chorus length ({median}s). "
+                      "`weak` can indicate the end of a verse.",
+                      "> 候选紧接副歌、收束在属功能且材料唯一。`strong` 表示短于副歌中位时长 ({median}s) "
+                      "的 75%。`weak` 可能是主歌尾段。", median=pcs[0]["chorus_median"]))
     else:
-        out.append(f"{heading} 前副歌候选")
-        out.append("")
-        out.append("(无:没有「紧接副歌 + 收在属功能 + 材料唯一」的段落)")
+        out.append(tr("(No section with unique material ends on a dominant immediately before a chorus.)",
+                      "(没有紧接副歌、收在属功能且材料唯一的段落。)"))
     out.append("")
-    out.append(f"{heading} 自动判读")
+    out.append(f"{heading} {tr('Findings', '自动判读')}")
     out.append("")
     for lab in labels:
         used = sorted({s["material"] for s in segs if s["label"] == lab and s["material"] not in (None, "-")})
         if not used:
-            out.append(f"- `{lab}` 缺少可用的旋律音符，未做材料判定。")
+            out.append(tr("- `{label}` has too few melody notes to identify material.",
+                          "- `{label}` 缺少可用的旋律音符，未做材料判定。", label=lab))
         elif len(used) == 1:
-            out.append(f"- `{lab}` 只使用材料 **{used[0]}** —— 标签与材料一一对应。")
+            out.append(tr("- `{label}` uses material **{material}** throughout.",
+                          "- `{label}` 只使用材料 **{material}**。", label=lab, material=used[0]))
         else:
-            out.append(f"- `{lab}` 使用了 {len(used)} 个材料（{', '.join(used)}）—— 同一标签下有不同写法,"
-                       f"不能当成同一段材料。")
+            out.append(tr("- `{label}` covers {count} distinct materials ({materials}).",
+                          "- `{label}` 使用了 {count} 个材料（{materials}）。",
+                          label=lab, count=len(used), materials=", ".join(used)))
     return "\n".join(out) + "\n"
 
 
-def process(chords_path: Path, voices_path: Optional[Path], outdir: Path, threshold, json_only=False):
+def process(chords_path: Path, voices_path: Optional[Path], outdir: Path, threshold, json_only=False, *, lang=None):
     doc = json.loads(chords_path.read_text(encoding="utf-8"))
     voices = json.loads(voices_path.read_text(encoding="utf-8")) if voices_path and voices_path.exists() else {}
     song = doc.get("song") or {}
@@ -481,7 +497,7 @@ def process(chords_path: Path, voices_path: Optional[Path], outdir: Path, thresh
     name = chords_path.name.replace(".chords.json", "")
     if not json_only:
         (outdir / f"{name}.materials.md").write_text(
-            build_md(song, segs, groups, pcs), encoding="utf-8")
+            build_md(song, segs, groups, pcs, lang=lang), encoding="utf-8")
     payload = {"schema": "materials-v1", "threshold": threshold,
                "segments": segs,
                "materials": [{"id": g["id"], "members": g["members"]} for g in groups],
@@ -521,6 +537,7 @@ def main():
     ap.add_argument("--outdir", default="out")
     ap.add_argument("--threshold", type=float, default=0.80)
     ap.add_argument("--json-only", action="store_true", help="Keep data for the combined report")
+    add_language_argument(ap)
     args = ap.parse_args()
     src = Path(args.chords)
     if not src.exists():
@@ -531,7 +548,7 @@ def main():
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     process(src, None if args.no_voices and not args.voices else voices,
-            outdir, args.threshold, args.json_only)
+            outdir, args.threshold, args.json_only, lang=args.lang)
 
 
 if __name__ == "__main__":

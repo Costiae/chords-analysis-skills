@@ -24,6 +24,7 @@
 import argparse, json, os, subprocess, sys
 from pathlib import Path
 
+from i18n import add_language_argument, translator
 from instrumentation import analyze as analyze_instrumentation, select_profile, write_report
 from performance_midi import PERFORMANCE_SUFFIX
 from rhythm_snap import RHYTHM_STRUCT_SUFFIX
@@ -93,7 +94,8 @@ def score_export_options(args, skip):
 
 
 def export_transcription(path, args, skip, audio=None, routing=None):
-    command = [str(SCRIPTS / "transcription_score.py"), str(path), "--outdir", args.outdir]
+    command = [str(SCRIPTS / "transcription_score.py"), str(path), "--outdir", args.outdir,
+               "--lang", args.lang]
     if audio:
         command.extend(["--audio", str(audio)])
     if args.transcription_mscz:
@@ -124,7 +126,10 @@ def main():
                     help="分析音频后生成五件乐队编配所需的候选证据，并运行详细分轨")
     ap.add_argument("--score-audio", type=Path, help="用于既有谱面或转写的对应录音")
     ap.add_argument("--omr-bin", type=Path, help="识别 PDF 或图片谱面的 Audiveris 可执行文件")
+    add_language_argument(ap)
     args = ap.parse_args()
+    language_options = ["--lang", args.lang]
+    tr = translator(args.lang)
     skip = {s.strip() for s in args.skip.split(",") if s.strip()}
     requested_profile = "detailed" if args.prepare_band else args.transcription_profile
 
@@ -137,7 +142,8 @@ def main():
     if source.is_file() and source.name.endswith(TRANSCRIPTION_SUFFIX):
         sys.exit(0 if export_transcription(source, args, skip, args.score_audio) else 2)
     if source.is_file() and source.suffix.lower() in SCORE_EXTENSIONS | PRINTED_SCORE_EXTENSIONS:
-        options = [str(SCRIPTS / "score_workbench.py"), str(source), "--outdir", args.outdir]
+        options = [str(SCRIPTS / "score_workbench.py"), str(source), "--outdir", args.outdir,
+                   *language_options]
         if args.score_audio:
             options += ["--audio", str(args.score_audio)]
         if args.omr_bin:
@@ -221,19 +227,20 @@ def main():
                 str(SCRIPTS / "band_score.py"), "prepare", str(chords),
                 "--output", str(chords.with_name(f"{stem}.band-evidence.json"))])
         chords_path = Path(args.outdir) / f"{stem}.chords.json"
-        layers["summary"] = run("03_summarize", [str(SCRIPTS / "03_summarize.py"), str(chords_path)])
+        layers["summary"] = run("03_summarize", [str(SCRIPTS / "03_summarize.py"), str(chords_path),
+                                                 *language_options])
         json_only = ["--json-only"] if "map" not in skip else []
         if "keys" not in skip:
             layers["local_keys"] = run("06_local_keys", [
                 str(SCRIPTS / "06_local_keys.py"), str(chords_path), "--outdir", args.outdir,
-                *json_only])
+                *json_only, *language_options])
         if "materials" not in skip:
             layers["materials"] = run("07_sections", [
                 str(SCRIPTS / "07_sections.py"), str(chords_path), "--outdir", args.outdir,
-                *json_only])
+                *json_only, *language_options])
         if "map" not in skip:
             report = [str(SCRIPTS / "04_map.py"), str(chords_path),
-                      "--outdir", args.outdir, "--combined"]
+                      "--outdir", args.outdir, "--combined", *language_options]
             if layers.get("local_keys"):
                 report += ["--local-keys", str(chords_path.with_name(f"{stem}.localkeys.json"))]
             if layers.get("materials"):
@@ -250,17 +257,19 @@ def main():
             layers["score"] = run("08_score (MusicXML)", [
                 str(SCRIPTS / "08_score.py"), str(chords_path), "--outdir", args.outdir,
                 "--audio", str(audio),
-                *voice_opts, *transcription_opts, *score_export_options(args, skip)])
+                *voice_opts, *transcription_opts, *score_export_options(args, skip), *language_options])
             if layers["score"]:
                 score = Path(args.outdir) / f"{stem}.score.musicxml"
                 layers["score_analysis"] = run("score analysis", [
-                    str(SCRIPTS / "score_workbench.py"), str(score), "--outdir", args.outdir])
+                    str(SCRIPTS / "score_workbench.py"), str(score), "--outdir", args.outdir,
+                    *language_options])
         if "player" in skip and "review" not in skip:
             layers["review"] = run("09_review (HTML)", [
-                str(SCRIPTS / "09_review.py"), str(chords_path), "--outdir", args.outdir, *voice_opts])
+                str(SCRIPTS / "09_review.py"), str(chords_path), "--outdir", args.outdir,
+                *voice_opts, *language_options])
         if "player" not in skip:
             player = [str(SCRIPTS / "11_player.py"), str(chords_path),
-                      "--outdir", args.outdir, "--audio", str(audio), *voice_opts]
+                      "--outdir", args.outdir, "--audio", str(audio), *voice_opts, *language_options]
             if "review" not in skip:
                 player.append("--include-review")
             layers["player"] = run("11_player (audio-following score)", player)
@@ -269,7 +278,7 @@ def main():
 
     if "bundle" not in skip:
         run("10_bundle (index)", [str(SCRIPTS / "10_bundle.py"),
-                                  "--outdir", args.outdir])
+                                  "--outdir", args.outdir, *language_options])
 
     print("\n================ PIPELINE SUMMARY ================")
     for name, engine, layers in summary:
@@ -279,7 +288,7 @@ def main():
                               for k, v in layers.items())
         print("  layers: " + layer_txt)
         if bad:
-            print(f"  DEGRADED: {', '.join(bad)} (下游已按降级链继续)")
+            print(f"  DEGRADED: {', '.join(bad)} " + tr("(downstream steps continued)", "(下游已按降级链继续)"))
 
 
 if __name__ == "__main__":

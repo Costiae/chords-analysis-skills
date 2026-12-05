@@ -7,6 +7,7 @@
 """
 import argparse, json, sys
 from pathlib import Path
+from i18n import add_language_argument, translator
 
 if sys.stdout.encoding and sys.stdout.encoding.lower() not in ("utf-8", "utf8"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -19,26 +20,32 @@ def fmt(t):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("input")
-    ap.add_argument("--section", type=float, default=30.0, help="时间线分块秒数")
+    ap.add_argument("--section", type=float, default=30.0, help="Timeline block length in seconds")
+    add_language_argument(ap)
     args = ap.parse_args()
+    tr = translator(args.lang)
     doc = json.loads(Path(args.input).read_text(encoding="utf-8"))
     s, chords, hist = doc["song"], doc["chords"], doc["stats"]["chord_histogram"]
 
     print(f"# {s.get('title', Path(args.input).stem)}")
-    print(f"- 时长: {fmt(s.get('duration_sec') or 0)} | 引擎: {s.get('engine')} | 调性: {s.get('key', '?')}")
+    print(tr("- Duration: {duration} | Engine: {engine} | Key: {key}",
+             "- 时长: {duration} | 引擎: {engine} | 调性: {key}",
+             duration=fmt(s.get("duration_sec") or 0), engine=s.get("engine"), key=s.get("key", "?")))
     if s.get("tempo_bpm"):
         print(f"- BPM: {s['tempo_bpm']}")
-    print(f"- 和弦数: {doc['stats']['total_chords']} | 种类: {len(hist)}")
-    print(f"- 和弦分布(按时长): {', '.join(f'{k} {v}s' for k, v in hist.items())}")
+    print(tr("- Chords: {count} | Distinct labels: {labels}", "- 和弦数: {count} | 种类: {labels}",
+             count=doc["stats"]["total_chords"], labels=len(hist)))
+    print(tr("- Chords by duration", "- 和弦分布(按时长)") + ": "
+          + ", ".join(f"{k} {v}s" for k, v in hist.items()))
 
     # 和声节奏:每小节/每段和弦更换次数
     struct = doc.get("structure") or {}
     segments = struct.get("segments") or []
     for change in struct.get("meter_map") or []:
-        print(f"- 拍号 {fmt(change['time'])} · m{change['bar']} · "
+        print(f"- {tr('Meter', '拍号')} {fmt(change['time'])} · m{change['bar']} · "
               f"{change['numerator']}/{change['denominator']}")
     for change in s.get("key_changes") or []:
-        print(f"- 转调候选 {fmt(change['time'])} · {change['from']} → {change['to']}")
+        print(f"- {tr('Modulation candidate', '转调候选')} {fmt(change['time'])} · {change['from']} → {change['to']}")
     bars = [c.get("bar") for c in chords if c.get("bar")]
     if bars:
         from collections import Counter
@@ -48,13 +55,15 @@ def main():
                 per_bar[c["bar"]] += 1
         n_bars = max(bars)
         avg = sum(per_bar.values()) / max(1, n_bars)
-        print(f"\n## 和声节奏(harmonic rhythm)")
-        print(f"- 覆盖小节: 1-{n_bars}(共 {n_bars}) | 平均 {avg:.2f} 个和弦/小节")
+        print("\n" + tr("## Harmonic Rhythm", "## 和声节奏"))
+        print(tr("- Measure coverage: 1–{bars} | Mean {average:.2f} chords/measure",
+                 "- 覆盖小节: 1–{bars} | 平均 {average:.2f} 个和弦/小节", bars=n_bars, average=avg))
         dist = Counter(per_bar.values())
-        dist_line = ", ".join(f"{k}和弦/小节×{v}小节" for k, v in sorted(dist.items()))
-        print(f"- 分布: {dist_line}")
+        dist_line = ", ".join(tr("{chords} chords/measure × {bars}", "{chords} 和弦/小节 × {bars} 小节",
+                                 chords=k, bars=v) for k, v in sorted(dist.items()))
+        print(f"- {tr('Distribution', '分布')}: {dist_line}")
     if segments:
-        print(f"\n## 段落和声节奏(模型分段)")
+        print("\n" + tr("## Harmonic Rhythm by Section", "## 段落和声节奏(模型分段)"))
         for seg in segments:
             seg_chords = [c for c in chords if seg["start"] <= c["start"] < seg["end"]]
             if not seg_chords or all(c["label"] == "N" for c in seg_chords):
@@ -66,8 +75,9 @@ def main():
                 if a["label"] != b["label"]:
                     changes += 1
             print(f"- {seg['label']:<7} {fmt(seg['start'])}-{fmt(seg['end'])} "
-                  f"({dur:.0f}s): {changes} 次更换, {changes / (dur / 60):.1f} 个/分钟, "
-                  f"平均 {(dur / changes):.1f}s/和弦")
+                  f"({dur:.0f}s): " + tr("{count} changes, {rate:.1f}/min, mean {seconds:.1f}s/chord",
+                                        "{count} 次更换，{rate:.1f} 个/分钟，平均 {seconds:.1f}s/和弦",
+                                        count=changes, rate=changes * 60 / dur, seconds=dur / changes))
 
     # 连续相同和弦合并
     merged = []
@@ -77,7 +87,8 @@ def main():
         else:
             merged.append(dict(c))
 
-    print(f"\n## 和弦时间线(合并重复,共 {len(merged)} 段)")
+    print("\n" + tr("## Chord Timeline (merged, {count} spans)", "## 和弦时间线(合并重复,共 {count} 段)",
+                     count=len(merged)))
     cur_block, block_start = None, None
     for c in merged:
         blk = int(c["start"] // args.section)

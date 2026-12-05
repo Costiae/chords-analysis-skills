@@ -9,6 +9,14 @@ license: MIT
 A complete pipeline: audio → chord recognition → formatted JSON → LLM analysis / report / Q&A.
 The standard data format is documented in `references/schema.md`.
 
+Use the language requested by the user for analysis, explanations, and reports.
+When no language is specified, follow the user's message. Pass `--lang en` or
+`--lang zh-CN` to `scripts/run_all.py` to match the generated Markdown and HTML
+to the requested language. Use the same option for individual report and page
+renderers. For other languages, write the user-facing analysis
+in that language and use either supported language for generated artifacts.
+Keep chord symbols, filenames, and JSON field names as written in the artifacts.
+
 - For a MusicXML, MIDI, MuseScore, or compact band events file, give that
   file to `scripts/run_all.py`. Read the resulting `*.score-analysis.json` for
   individual notes, parts, and exact times in quarter-note units.

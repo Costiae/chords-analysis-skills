@@ -18,6 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import harmony as H
+from i18n import add_language_argument, translator
 
 ROMAN = ["I", "bII", "II", "bIII", "III", "IV", "bV", "V", "bVI", "VI", "bVII", "VII"]
 # 小调:自然三音在 3,导音在 11;7 必须是 V(旧表从 6 开始整体错位一格)
@@ -70,7 +71,9 @@ def main():
     ap.add_argument("--combined", action="store_true", help="Write a single .analysis.md report")
     ap.add_argument("--local-keys", type=Path, help="Validated .localkeys.json for --combined")
     ap.add_argument("--materials", type=Path, help="Validated .materials.json for --combined")
+    add_language_argument(ap)
     args = ap.parse_args()
+    tr = translator(args.lang)
     if (args.local_keys or args.materials) and not args.combined:
         ap.error("--local-keys and --materials require --combined")
 
@@ -111,10 +114,10 @@ def main():
     out = []
     if args.combined:
         out.append("<!-- chords-analysis:combined-report -->")
-    title = "音乐分析" if args.combined else "和声地图"
+    title = tr("Music Analysis", "音乐分析") if args.combined else tr("Harmony Map", "和声地图")
     out.append(f"# {song.get('title', Path(args.input).stem)} — {title}")
     out.append("")
-    meta = [f"调性 **{global_key}**"]
+    meta = [tr("Key **{key}**", "调性 **{key}**", key=global_key)]
     if song.get("tempo_bpm"):
         meta.append(f"BPM {song['tempo_bpm']}")
     if meter_map:
@@ -122,39 +125,48 @@ def main():
     elif song.get("meter"):
         meta.append(f"{song['meter']}/4")
     if struct.get("segments"):
-        meta.append(f"{len(segments)} 段")
+        meta.append(tr("Sections {count}", "{count} 段", count=len(segments)))
     out.append("- " + " · ".join(meta))
     if doc.get("ensemble"):
         e = doc["ensemble"]
-        out.append(f"- 识别一致率 {e['agreement']:.1%}(冲突 {e['conflict_seconds']}s)")
+        out.append(tr("- Detector agreement {agreement:.1%} ({conflict_seconds}s in conflict)",
+                      "- 识别一致率 {agreement:.1%}(冲突 {conflict_seconds}s)", **e))
     if doc.get("voices"):
         v = doc["voices"]
-        out.append(f"- 旋律 {v.get('melody_notes')} 音 / 低音 {v.get('bass_notes')} 音 / "
-                   f"转位 {v.get('bass_inversions')}")
+        out.append(tr("- Melody notes {melody} / Bass notes {bass} / Inversions {inversions}",
+                      "- 旋律 {melody} 音 / 低音 {bass} 音 / 转位 {inversions}",
+                      melody=v.get("melody_notes"), bass=v.get("bass_notes"), inversions=v.get("bass_inversions")))
     out.append("")
 
     if meter_map or meter_review or key_changes:
-        out.extend(["## 拍号与调性变化", ""])
+        out.extend([tr("## Meter and Key Changes", "## 拍号与调性变化"), ""])
+        sources = {"manual": tr("manual annotation", "手动标注"),
+                   "beat_tracking": tr("beat tracking", "节拍模型"),
+                   "activation_decode": tr("downbeat activation decoding", "下拍置信度解码")}
         for change in meter_map:
-            source = {"manual": "手动标注", "beat_tracking": "节拍模型",
-                      "activation_decode": "下拍置信度解码"}.get(change["source"], change["source"])
-            out.append(f"- {time_label(change['time'])} · m{change['bar']} · {meter_label(change)}（{source}）")
+            source = sources.get(change["source"], change["source"])
+            out.append(f"- {time_label(change['time'])} · m{change['bar']} · {meter_label(change)} ({source})")
         for item in meter_review:
             beats = item["observed_beats"]
-            detail = f"该小节观测到 {beats} 拍" if beats is not None else "拍点与下拍不一致"
-            out.append(f"- {time_label(item['time'])} · m{item['bar']} · 拍号待复核（{detail}）")
+            detail = (tr("{beats} observed beats", "该小节观测到 {beats} 拍", beats=beats)
+                      if beats is not None else tr("beats and downbeats disagree", "拍点与下拍不一致"))
+            out.append(f"- {time_label(item['time'])} · m{item['bar']} · "
+                       + tr("Meter needs review ({detail})", "拍号待复核（{detail}）", detail=detail))
         for change in key_changes:
             margin = change.get("margin")
-            detail = f"，相对原调评分差 {margin:+.3f}" if margin is not None else ""
-            out.append(f"- {time_label(change['time'])} · 转调候选 {change['from']} → {change['to']}"
-                       f"（证据段至 {time_label(change['evidence_end'])}，"
-                       f"{change['chords']} 个和弦区间{detail}）")
+            detail = (tr(", score margin {margin:+.3f}", "，相对原调评分差 {margin:+.3f}", margin=margin)
+                      if margin is not None else "")
+            out.append(f"- {time_label(change['time'])} · " + tr(
+                "Modulation candidate {old} → {new} (evidence through {end}, chord spans {count}{detail})",
+                "转调候选 {old} → {new}（证据段至 {end}，{count} 个和弦区间{detail}）",
+                old=change["from"], new=change["to"], end=time_label(change["evidence_end"]),
+                count=change["chords"], detail=detail))
         out.append("")
 
     # ---- 小节网格 ----
     bars = [c for c in chords if c.get("bar")]
     if bars:
-        out.append("## 小节网格(每小节和弦 · 级数)")
+        out.append(tr("## Measure Grid (Chords and Roman Numerals)", "## 小节网格(每小节和弦 · 级数)"))
         out.append("")
         by_bar = defaultdict(list)
         for c in chords:
@@ -183,7 +195,7 @@ def main():
 
     # ---- 段落摘要 ----
     if segments:
-        out.append("## 段落和声摘要")
+        out.append(tr("## Harmony by Section", "## 段落和声摘要"))
         out.append("")
         for s in segments:
             seg_chords = [c for c in chords if s["start"] <= c["start"] < s["end"]]
@@ -201,11 +213,13 @@ def main():
             kc = ""
             alt = next((c for c in s.get("key_candidates", []) if c["key"] != k), None)
             if alt:
-                kc = f"(备选 {alt['key']} {alt['score']})"
+                kc = tr(" (alternative {key} {score})", "（备选 {key} {score}）", **alt)
             out.append(f"### {s['label']} {int(s['start']//60)}:{s['start']%60:04.1f}–"
                        f"{int(s['end']//60)}:{s['end']%60:04.1f} · {k}{kc}")
-            out.append(f"- 和声: {rome}")
-            out.append(f"- 和声节奏: {rate:.1f} 和弦/分钟,平均 {dur/len(chain):.1f}s/和弦")
+            out.append(tr("- Harmony: {rome}", "- 和声: {rome}", rome=rome))
+            out.append(tr("- Harmonic rhythm: {rate:.1f} chords/min, mean {seconds:.1f}s/chord",
+                          "- 和声节奏: {rate:.1f} 和弦/分钟，平均 {seconds:.1f}s/和弦",
+                          rate=rate, seconds=dur / len(chain)))
             out.append("")
 
     # ---- 进行挖掘(n-gram)----
@@ -225,9 +239,10 @@ def main():
     ranked = sorted(((g, idx) for g, idx in counts.items() if len(idx) >= 2),
                     key=lambda x: (-len(x[1]), -len(x[0])))
     if ranked:
-        out.append("## 重复进行(自动挖掘)")
+        out.append(tr("## Recurring Progressions", "## 重复进行(自动挖掘)"))
         out.append("")
-        out.append("| 次数 | 长度 | 进行 | 罗马数字 | 首次出现 |")
+        out.append(tr("| Count | Length | Progression | Roman numerals | First occurrence |",
+                      "| 次数 | 长度 | 进行 | 罗马数字 | 首次出现 |"))
         out.append("|---|---|---|---|---|")
         for gram, idxs in ranked[:args.top_ngrams]:
             i0 = idxs[0]
@@ -247,7 +262,7 @@ def main():
         render_keys = import_module("06_local_keys").build_md
         out.append(render_keys(song, local["breaks"], local["events"],
                                window=local["window"], hop=local["hop"],
-                               threshold=local["threshold"], combined=True))
+                               threshold=local["threshold"], combined=True, lang=args.lang))
     if args.materials:
         materials = json.loads(args.materials.read_text(encoding="utf-8-sig"))
         if materials.get("schema") != "materials-v1":
@@ -255,7 +270,7 @@ def main():
         if materials["materials"]:
             render_materials = import_module("07_sections").build_md
             out.append(render_materials(song, materials["segments"], materials["materials"],
-                                        materials["pre_chorus_candidates"], combined=True))
+                                        materials["pre_chorus_candidates"], combined=True, lang=args.lang))
 
     text = "\n".join(out)
     suffix = "analysis" if args.combined else "map"

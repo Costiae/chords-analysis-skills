@@ -3,6 +3,7 @@
 
 import argparse
 import copy
+import html
 import json
 import mimetypes
 import os
@@ -12,10 +13,12 @@ import subprocess
 from fractions import Fraction
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from string import Template
 from tempfile import TemporaryDirectory
 from urllib.parse import quote
 
 from composition import analyze_composition, measures
+from i18n import add_language_argument, language_for, translator
 from score_alignment import align_score
 from score_analysis import PRINTED_SCORE_EXTENSIONS, analyze, lane_summary
 from separation import source_id
@@ -85,8 +88,8 @@ def apply_edits(original, patch):
     return score
 
 
-PAGE = r"""<!doctype html><html lang="zh-Hans"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>谱面复核</title>
+PAGE = Template(r"""<!doctype html><html lang="$lang"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title>
 <style>
 :root{color-scheme:light;--paper:#f7f6f2;--ink:#232722;--muted:#505e53;--line:#d8ded3;--accent:#214f43}
 *{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
@@ -97,72 +100,73 @@ audio{width:min(100%,480px)}select,button,input{font:inherit;color:inherit;borde
 .columns{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:1rem;margin:1.2rem 0}section{background:#fff;border:1px solid var(--line);border-radius:8px;padding:1rem}ul{padding-left:1.15rem}li{margin:.4rem 0}
 table{width:100%;border-collapse:collapse}th,td{text-align:left;border-bottom:1px solid var(--line);padding:.35rem .5rem}td input{width:min(12rem,100%)}.notes{overflow:auto}small{color:var(--muted)}
 </style><main><h1 id="title"></h1>
-<div class="toolbar"><label>小节 <select id="bar"></select></label><audio controls preload="metadata"></audio><button id="play" class="primary">循环试听</button></div>
-<div class="toolbar" id="anchor-tools" hidden><label>小节起点（秒） <input id="anchor" type="number" min="0" step="0.001"></label><button id="set-anchor">应用锚点</button><button id="save-anchors">下载锚点 JSON</button></div>
+<div class="toolbar"><label>${measure} <select id="bar"></select></label><audio controls preload="metadata"></audio><button id="play" class="primary">${loop}</button></div>
+<div class="toolbar" id="anchor-tools" hidden><label>${measure_start} <input id="anchor" type="number" min="0" step="0.001"></label><button id="set-anchor">${apply_anchor}</button><button id="save-anchors">${download_anchors}</button></div>
 <p id="status" role="status"></p>
 <div class="columns" id="findings"></div>
-<section class="notes"><h2>修订音高</h2><p>用逗号分隔 MIDI 音高。修订保留原谱文件。</p>
-<table><thead><tr><th>声部</th><th>拍位</th><th>时值</th><th>音高</th></tr></thead><tbody></tbody></table>
-<div class="toolbar"><button id="apply" class="primary">应用并重算</button><button id="save">下载修订 JSON</button></div></section></main>
-<script id="data" type="application/json">PAYLOAD</script>
+<section class="notes"><h2>${edit_pitch}</h2><p>${pitch_help}</p>
+<table><thead><tr><th>${part}</th><th>${offset}</th><th>${duration}</th><th>${pitch}</th></tr></thead><tbody></tbody></table>
+<div class="toolbar"><button id="apply" class="primary">${apply_edits}</button><button id="save">${download_edits}</button></div></section></main>
+<script id="data" type="application/json">$data</script>
 <script>
 const data = JSON.parse(document.querySelector('#data').textContent);
 const dom = (s) => document.querySelector(s);
 const elem = (tag,text) => { const n=document.createElement(tag); if(text!==undefined)n.textContent=text; return n; };
-const labels = {'authentic-cadence-candidate':'正格终止候选','ii-V-I':'ii–V–I','ii-subV-I':'ii–♭II⁷–I','tritone-substitution-candidate':'三全音替代候选','extended-voicing':'延伸／变化和弦','guide-tone-resolution-candidate':'引导音半音解决候选','pitch-class-set':'音级集合','parallel-voicings':'平行和弦配置','pedal-candidate':'持续低音候选','contrary-motion':'反向运动','oblique-motion':'斜向运动','retained-tones':'保持音','parallel-octaves':'平行八度','parallel-fifths':'平行五度'};
+const {labels, messages} = data;
+const message = (key, fields = {}) => messages[key].replace(/\{(\w+)\}/g, (_, name) => fields[name]);
 const status=dom('#status'), select=dom('#bar'), audio=dom('audio');
-const edits=new Map(data.seedEdits.map(e=>[`${e.part}:${e.event}`,e]));
+const edits=new Map(data.seedEdits.map(e=>[`$${e.part}:$${e.event}`,e]));
 let analysis=data.analysis, loop=null;
 let anchors=new Map(data.anchors.map(a=>[a.q,a.seconds]));
 const selected=()=>data.bars[+select.value];
 dom('#title').textContent=data.score.title;
-data.bars.forEach((b,i)=>{const n=elem('option',`第 ${b.measure} 小节${b.occurrence>1?' · 第 '+b.occurrence+' 次':''}`);n.value=i;select.append(n);});
+data.bars.forEach((b,i)=>{const n=elem('option',message('measure', {number:b.measure}) + (b.occurrence>1 ? message('occurrence', {number:b.occurrence}) : ''));n.value=i;select.append(n);});
 if(data.audio)audio.src=data.audio; else {audio.hidden=true;dom('#play').hidden=true;}
 dom('#anchor-tools').hidden=!data.audio;
 dom('#apply').hidden = !data.live;
-if(!data.live)status.textContent='保存修订后，可用 --edits 重算分析。';
+if(!data.live)status.textContent=messages.offline;
 function render(){
   const b=selected(); if(!b)return;
   const anchor=dom('#anchor');anchor.value=anchors.get(b.start_q)??b.start_seconds??'';
   const panels=dom('#findings');panels.replaceChildren();
-  for(const [id,name] of [['classical','古典功能'],['jazz','爵士和声'],['modern','现代和声']]){
+  for(const [id,name] of [['classical',messages.classical],['jazz',messages.jazz],['modern',messages.modern]]){
     const box=elem('section'), list=elem('ul');box.append(elem('h3',name),list);
     if(id==='classical')for(const w of analysis.harmony_windows.filter(x=>x.measure===b.measure&&x.roman)){
-      list.append(elem('li',`第 ${w.start_q} 拍位 · ${w.key} ${w.roman}`));
+      list.append(elem('li',`$${message('beat', {position:w.start_q})} · $${w.key} $${w.roman}`));
     }
     for(const item of analysis[id].filter(x=>x.measure===b.measure)){
-      const parts = [labels[item.kind]||item.kind, item.symbol, item.forte_class, item.voicing==='quartal-stack-candidate'?'四度叠置':null,
-        item.collection==='whole-tone'?'全音集合':item.collection==='octatonic-candidate'?'八声音阶候选':null,
+      const parts = [labels[item.kind]||item.kind, item.symbol, item.forte_class, item.voicing==='quartal-stack-candidate'?messages.quartal:null,
+        item.collection==='whole-tone'?messages.wholeTone:item.collection==='octatonic-candidate'?messages.octatonic:null,
         item.roots?.join(' → '), item.evidence?.filter(Boolean).join(' → '),item.pitch_classes?.join(', '),
-        item.extensions?.join(', '),item.semitone_targets?.map(x=>`${x.from_pc}→${x.to_pc}`).join(', ')].filter(Boolean);
-      list.append(elem('li',`第 ${item.start_q} 拍位 · ${parts.join(' · ')}`));
+        item.extensions?.join(', '),item.semitone_targets?.map(x=>`$${x.from_pc}→$${x.to_pc}`).join(', ')].filter(Boolean);
+      list.append(elem('li',`$${message('beat', {position:item.start_q})} · $${parts.join(' · ')}`));
     }
-    if(!list.children.length)list.append(elem('li','此小节无匹配的观察项'));
+    if(!list.children.length)list.append(elem('li',messages.empty));
     panels.append(box);
   }
-  const summary=elem('section');summary.append(elem('h3','织体与动机'));
+  const summary=elem('section');summary.append(elem('h3',messages.texture));
   const tex=analysis.texture.find(x=>x.measure===b.measure);
   if(tex){const partNames=Object.fromEntries(data.score.parts.map(p=>[p.id,p.name]));
-    const text=Object.entries(tex.attacks_by_part).map(([id,n])=>`${partNames[id]||id} ${n}`);
-    summary.append(elem('p',`起音数 · ${text.join('／')||'0'}`));}
+    const text=Object.entries(tex.attacks_by_part).map(([id,n])=>`$${partNames[id]||id} $${n}`);
+    summary.append(elem('p',message('attacks', {count:text.join(' / ')||'0'})));}
   const q = x=>{const [n,d]=x.split('/').map(Number);return n/(d||1)};
   const begin=q(b.score_start_q), end=begin+q(b.end_q)-q(b.start_q);
   const moves=analysis.pairwise_voice_leading.filter(m=>q(m.at_q)>=begin&&q(m.at_q)<end);
   if(moves.length){const count=Object.create(null);for(const m of moves)count[m.kind]=(count[m.kind]||0)+1;
-    summary.append(elem('p',Object.entries(count).map(([k,n])=>`${labels[k]||k} ${n}`).join('／')));}
+    summary.append(elem('p',Object.entries(count).map(([k,n])=>`$${labels[k]||k} $${n}`).join(' / ')));}
   for(const m of analysis.motives.filter(m=>m.entries.some(e=>q(e.start_q)>=begin&&q(e.start_q)<end)).slice(0,6)){
-    summary.append(elem('p',`音程 ${m.intervals.join(', ')} · 出现 ${m.entries.length} 次`));
+    summary.append(elem('p',message('motif', {intervals:m.intervals.join(', '), count:m.entries.length})));
   }
   panels.append(summary);
   const body=dom('tbody');body.replaceChildren();
   for(const p of data.score.parts){p.events.forEach((event,i)=>{
     if(String(event.measure)!==b.measure||event.kind!=='note')return;
     const tr=elem('tr'), td=elem('td'), input=elem('input');
-    const id=`${p.id}:${i}`;input.value=(edits.get(id)?.midi||event.midi).join(', ');
-    input.setAttribute('aria-label',`${p.name} ${event.offset_q} 的 MIDI 音高`);
+    const id=`$${p.id}:$${i}`;input.value=(edits.get(id)?.midi||event.midi).join(', ');
+    input.setAttribute('aria-label',message('pitchLabel', {part:p.name, offset:event.offset_q}));
     input.onchange=()=>{const tokens=input.value.trim().split(/\s*[,，]\s*/),values=tokens.map(Number);
-      if(values.length!==event.midi.length||tokens.some(x=>!/^\d+$/.test(x))||values.some(x=>x>127)){
-        input.setCustomValidity('输入等量的 0 到 127 整数');input.reportValidity();return;}
+      if(values.length!==event.midi.length||tokens.some(x=>!/^\d+$$/.test(x))||values.some(x=>x>127)){
+        input.setCustomValidity(messages.invalidPitches);input.reportValidity();return;}
       input.setCustomValidity('');
       if(values.every((v,i)=>v===event.midi[i]))edits.delete(id);else edits.set(id,{part:p.id,event:i,midi:values});};
     td.append(input);tr.append(elem('td',p.name),elem('td',event.offset_q),elem('td',event.duration_q),td);body.append(tr);
@@ -183,23 +187,80 @@ dom('#save').onclick=()=>download(patch(),'score-edits.json');
 dom('#save-anchors').onclick=()=>download(anchorList(),'score-anchors.json');
 dom('#set-anchor').onclick=async()=>{const b=selected(), input=dom('#anchor');if(!b||!input.reportValidity()||!input.value)return;
   const previous=new Map(anchors);anchors.set(b.start_q,Number(input.value));
-  if(!data.live){status.textContent='已记录锚点。下载 JSON 后用 --anchors 重算。';return;}
+  if(!data.live){status.textContent=messages.anchorSaved;return;}
   try{const adjusted=await send('/alignment',{anchors:anchorList(),patch:patch()});data.bars=adjusted.measures;
-    anchors=new Map(adjusted.anchors.map(a=>[a.q,a.seconds]));loop=null;audio.pause();render();status.textContent='已重新对齐录音。';
+    anchors=new Map(adjusted.anchors.map(a=>[a.q,a.seconds]));loop=null;audio.pause();render();status.textContent=messages.realigned;
   }catch(e){anchors=previous;status.textContent=e.message;}};
-dom('#apply').onclick=async()=>{try{analysis=await send('/analysis',patch());render();status.textContent='已按修订重算。';
+dom('#apply').onclick=async()=>{try{analysis=await send('/analysis',patch());render();status.textContent=messages.recomputed;
   }catch(e){status.textContent=e.message;}};
 render();
-</script></html>"""
+</script></html>""")
 
 
-def review_html(score, analysis, alignment, audio_url=None, live=False, seed_edits=None):
+def review_html(score, analysis, alignment, audio_url=None, live=False, seed_edits=None, *, lang=None):
+    lang = language_for(lang)
+    tr = translator(lang)
     bars = alignment["measures"] if alignment else [
         {"measure": str(b["number"]), "occurrence": 1, "score_start_q": b["start_q"], "start_q": b["start_q"],
          "end_q": str(Fraction(b["start_q"]) + Fraction(b["duration_q"]))} for b in measures(score)]
     data = {"score": score, "analysis": analysis, "bars": bars, "audio": audio_url, "live": live,
             "anchors": alignment["anchors"] if alignment else [], "seedEdits": seed_edits or []}
-    return PAGE.replace("PAYLOAD", json.dumps(data, ensure_ascii=False).replace("<", "\\u003c"))
+    static_labels = {
+        "title": html.escape(tr("Score Review", "谱面复核")),
+        "measure": html.escape(tr("Measure", "小节")),
+        "loop": html.escape(tr("Loop measure", "循环试听")),
+        "measure_start": html.escape(tr("Measure start (seconds)", "小节起点（秒）")),
+        "apply_anchor": html.escape(tr("Apply anchor", "应用锚点")),
+        "download_anchors": html.escape(tr("Download anchors JSON", "下载锚点 JSON")),
+        "edit_pitch": html.escape(tr("Edit pitches", "修订音高")),
+        "pitch_help": html.escape(tr("Enter comma-separated MIDI pitches. Edits are saved separately.", "用逗号分隔 MIDI 音高。修订保留原谱文件。")),
+        "part": html.escape(tr("Part", "声部")),
+        "offset": html.escape(tr("Beat position", "拍位")),
+        "duration": html.escape(tr("Duration", "时值")),
+        "pitch": html.escape(tr("Pitch", "音高")),
+        "apply_edits": html.escape(tr("Apply and recompute", "应用并重算")),
+        "download_edits": html.escape(tr("Download edits JSON", "下载修订 JSON")),
+    }
+    messages = {
+        "offline": tr("Save your edits and use --edits to rerun the analysis.", "保存修订后，可用 --edits 重算分析。"),
+        "classical": tr("Classical function", "古典功能"),
+        "jazz": tr("Jazz harmony", "爵士和声"),
+        "modern": tr("Modern harmony", "现代和声"),
+        "quartal": tr("Quartal stack", "四度叠置"),
+        "wholeTone": tr("Whole-tone collection", "全音集合"),
+        "octatonic": tr("Octatonic candidate", "八声音阶候选"),
+        "empty": tr("No observations for this measure", "此小节无匹配的观察项"),
+        "texture": tr("Texture and Motives", "织体与动机"),
+        "invalidPitches": tr("Enter the same number of integers between 0 and 127.", "输入等量的 0 到 127 整数"),
+        "anchorSaved": tr("Anchor recorded. Download the JSON and rerun with --anchors.", "已记录锚点。下载 JSON 后用 --anchors 重算。"),
+        "realigned": tr("Recording realigned.", "已重新对齐录音。"),
+        "recomputed": tr("Analysis recomputed with the edits.", "已按修订重算。"),
+        "measure": tr("Measure {number}", "第 {number} 小节"),
+        "occurrence": tr(" · occurrence {number}", " · 第 {number} 次"),
+        "beat": tr("Beat position {position}", "第 {position} 拍位"),
+        "attacks": tr("Attacks · {count}", "起音数 · {count}"),
+        "motif": tr("Intervals {intervals} · {count} occurrences", "音程 {intervals} · 出现 {count} 次"),
+        "pitchLabel": tr("{part} MIDI pitch at {offset}", "{part} {offset} 的 MIDI 音高"),
+    }
+    labels = {
+        "authentic-cadence-candidate": tr("Authentic cadence candidate", "正格终止候选"),
+        "ii-V-I": tr("ii–V–I", "ii–V–I"),
+        "ii-subV-I": tr("ii–♭II⁷–I", "ii–♭II⁷–I"),
+        "tritone-substitution-candidate": tr("Tritone substitution candidate", "三全音替代候选"),
+        "extended-voicing": tr("Extended or altered voicing", "延伸／变化和弦"),
+        "guide-tone-resolution-candidate": tr("Guide-tone resolution candidate", "引导音半音解决候选"),
+        "pitch-class-set": tr("Pitch-class set", "音级集合"),
+        "parallel-voicings": tr("Parallel voicings", "平行和弦配置"),
+        "pedal-candidate": tr("Pedal candidate", "持续低音候选"),
+        "contrary-motion": tr("Contrary motion", "反向运动"),
+        "oblique-motion": tr("Oblique motion", "斜向运动"),
+        "retained-tones": tr("Retained tones", "保持音"),
+        "parallel-octaves": tr("Parallel octaves", "平行八度"),
+        "parallel-fifths": tr("Parallel fifths", "平行五度"),
+    }
+    data.update(messages=messages, labels=labels)
+    payload = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
+    return PAGE.substitute(lang=lang, data=payload, **static_labels)
 
 
 def serve(score, audio, order, page, port):
@@ -290,6 +351,7 @@ def main():
     parser.add_argument("--outdir", type=Path, default=Path("out"))
     parser.add_argument("--serve", action="store_true", help="Serve the editable review on the loopback interface")
     parser.add_argument("--port", type=int, default=8765)
+    add_language_argument(parser)
     args = parser.parse_args()
     if (args.order or args.anchors) and not args.audio:
         parser.error("--order and --anchors require --audio")
@@ -312,10 +374,10 @@ def main():
         review = args.outdir / f"{name}.score-review.html"
         audio_url = quote(os.path.relpath(args.audio.resolve(), args.outdir.resolve())) if args.audio else None
         seed_edits = patch["edits"] if patch else []
-        review.write_text(review_html(original, analysis, alignment, audio_url, seed_edits=seed_edits), encoding="utf-8")
+        review.write_text(review_html(original, analysis, alignment, audio_url, seed_edits=seed_edits, lang=args.lang), encoding="utf-8")
         print(review)
         if args.serve:
-            live = review_html(original, analysis, alignment, "/audio" if args.audio else None, True, seed_edits)
+            live = review_html(original, analysis, alignment, "/audio" if args.audio else None, True, seed_edits, lang=args.lang)
             serve(original, args.audio, order, live, args.port)
     except KeyboardInterrupt:
         pass

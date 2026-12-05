@@ -17,6 +17,7 @@ import sys
 from tempfile import TemporaryDirectory
 import zipfile
 
+from i18n import add_language_argument, translator
 from motif_rhythm import refine_motif_releases
 from performance_midi import (PERFORMANCE_SUFFIX, check_score_midi, piano_damper_events, read_performance_notes,
                               read_piano_pedal, write_note_midi, write_performance_edits)
@@ -225,7 +226,7 @@ def mark_accidentals(part):
 
 
 def build_score(document, structure, title, fallback_bpm=120, fallback_meter=4, timing=None,
-                analysis=None, materials=None):
+                analysis=None, materials=None, *, lang=None):
     from music21 import clef, instrument, layout, metadata, meter, stream
 
     if document.get("schema") != "transcription-v1":
@@ -260,9 +261,11 @@ def build_score(document, structure, title, fallback_bpm=120, fallback_meter=4, 
         time = Fraction(round(pos * DAMPER_TICKS), DAMPER_TICKS)
         score_damper.append({**event, "time": time})
     end_q = max(Fraction(last_tick, NOTE_TICKS), max((event["time"] for event in score_damper), default=0))
-    caption = "原音转写草稿" if notes_by_stem.keys() == {"mix"} else "模型分轨候选草稿"
+    tr = translator(lang)
+    caption = (tr("Recording Transcription Draft", "原音转写草稿") if notes_by_stem.keys() == {"mix"}
+               else tr("Stem Candidate Draft", "模型分轨候选草稿"))
     if piano:
-        caption = "钢琴转写草稿"
+        caption = tr("Piano Transcription Draft", "钢琴转写草稿")
     score = stream.Score()
     score.metadata = metadata.Metadata(title=f"{title} ({caption})")
     score.metadata.addContributor(metadata.Contributor(name="chords-analysis", role="transcriber"))
@@ -392,7 +395,9 @@ def main():
     parser.add_argument("--no-pdf", action="store_true", help="Skip the PDF preview")
     parser.add_argument("--musescore-bin", help="MuseScore executable for PDF and MSCZ")
     parser.add_argument("--overwrite-project", action="store_true", help="Replace an existing MSCZ")
+    add_language_argument(parser)
     args = parser.parse_args()
+    tr = translator(args.lang)
     if args.overwrite_project and not args.mscz:
         parser.error("--overwrite-project requires --mscz")
     if args.release_reference and (not args.performance_midi or args.piano_midi):
@@ -555,7 +560,7 @@ def main():
                 document["layout"] = "piano"
         timing = {}
         score = build_score(document, structure, name, args.bpm, args.meter, timing=timing,
-                            analysis=analysis, materials=materials)
+                            analysis=analysis, materials=materials, lang=args.lang)
         temporary_score = work / musicxml.name
         temporary_midi = work / midi.name
         damper = timing["score_damper"]
@@ -578,12 +583,13 @@ def main():
     print(musicxml, flush=True)
     from score_sheet import export_previews
 
-    caption = "钢琴转写谱" if document.get("layout") == "piano" else "转写草稿"
+    caption = (tr("Piano Transcription Score", "钢琴转写谱") if document.get("layout") == "piano"
+               else tr("Transcription Draft", "转写草稿"))
     export_previews(musicxml, midi=midi, audio=original, audio_map=timing["audio_map"],
                     performance_midi=performance, performance_start=performance_start,
                     midi_start_q=timing["grid"].pickup_padding,
                     title=f"{name} · {caption}", recording_name=name,
-                    pdf=not args.no_pdf, musescore_bin=args.musescore_bin)
+                    pdf=not args.no_pdf, musescore_bin=args.musescore_bin, lang=args.lang)
     if args.mscz:
         write_project(musicxml.resolve(), musicxml.with_suffix(".mscz").resolve(),
                       args.musescore_bin, args.overwrite_project)

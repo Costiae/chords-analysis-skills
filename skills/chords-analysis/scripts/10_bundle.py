@@ -24,35 +24,64 @@ import sys
 from pathlib import Path
 from urllib.parse import quote
 
-# 产物 -> (中文名, 说明, 优先级)
+from i18n import add_language_argument, language_for, translator
+
+# Suffix, English and Chinese label/description pairs, priority.
 ARTIFACTS = [
-    ("player.html", "跟随播放", "原曲与和弦随时间轴播放", 1),
-    ("review.html", "核对页", "段落/和弦/旋律/低音/鼓点并排", 1),
-    ("lead.musicxml", "功能谱", "旋律 + 和弦符号 + 段落标记", 1),
-    ("score.musicxml", "和声分析示意谱", "旋律与低音候选、生成和声", 2),
-    ("score.mid", "带速度表的 MIDI", "可导入 DAW,小节对齐", 1),
-    ("transcribed.musicxml", "转写草稿", "可编辑的原音转写音符", 1),
-    ("performance.mid", "原时值 MIDI", "录音时轴上的转写，可在 DAW 核对和修订", 1),
-    ("transcribed.mscz", "转写工程 (MuseScore)", "原生 MSCZ，可在 MuseScore 中改谱", 1),
-    ("piano.musicxml", "钢琴转写谱", "整段录音的钢琴转写，上下谱表按音区排版", 1),
-    ("piano.mid", "钢琴转写 MIDI", "候选音符的原始起止时间和踏板", 1),
-    ("piano-preview.mp3", "钢琴转写试听", "按 MIDI 时间直接回放", 1),
-    ("analysis.md", "分析报告", "调性/离调/材料/低音", 2),
-    ("map.md", "和声地图", "小节网格 + 级数 + n-gram", 2),
-    ("localkeys.md", "段内调性核验", "覆盖率缺口 + 离调方向", 2),
-    ("materials.md", "乐段材料", "旋律轮廓聚类 + 标签对照", 2),
-    ("chords.json", "标准数据", "chords-v1(权威)", 3),
-    ("voices.json", "分轨候选数据", "模型推定的旋律、低音与诊断", 3),
-    ("instrumentation.json", "配器与分轨路由", "按时间记录的乐器族证据及分轨选择", 3),
-    ("transcription.json", "转写事件", "候选音符与 MIDI 路径", 3),
-    ("rhythm.struct.json", "节奏吸附记录", "共享拍点、三连音位置和逐音改动", 3),
-    ("score-analysis.json", "谱面数值化", "按小节和声部的音符、时值与记谱信息", 3),
-    ("composition.json", "作曲分析数据", "古典、爵士与现代和声的谱面证据", 3),
-    ("score-review.html", "作曲分析与复核", "分小节查看观察项和修订音高", 2),
-    ("band-evidence.json", "乐队编配素材", "和声、节拍与分轨候选", 3),
-    ("midi", "Basic Pitch 转写 MIDI", "未量化候选音符", 3),
-    ("lab", "MIREX .lab", "和弦时间标签", 3),
-    ("score.json", "谱面自检", "小节/量化/丢弃统计", 3),
+    ("player.html", ("Audio-following Player", "跟随播放"),
+     ("Play the recording with chords on the timeline", "原曲与和弦随时间轴播放"), 1),
+    ("review.html", ("Review Overview", "核对页"),
+     ("Compare sections, chords, melody, bass, and drum onsets", "段落/和弦/旋律/低音/鼓点并排"), 1),
+    ("lead.musicxml", ("Lead Sheet", "功能谱"),
+     ("Melody, chord symbols, and section marks", "旋律 + 和弦符号 + 段落标记"), 1),
+    ("score.musicxml", ("Harmony Review Score", "和声分析示意谱"),
+     ("Melody and bass candidates, plus generated harmony", "旋律与低音候选、生成和声"), 2),
+    ("score.mid", ("Tempo-mapped MIDI", "带速度表的 MIDI"),
+     ("Bar-aligned file for a DAW", "可导入 DAW,小节对齐"), 1),
+    ("transcribed.musicxml", ("Transcription Draft", "转写草稿"),
+     ("Editable notes estimated from the recording", "可编辑的原音转写音符"), 1),
+    ("performance.mid", ("Performance MIDI", "原时值 MIDI"),
+     ("Recording-aligned notes for review and editing in a DAW", "录音时轴上的转写，可在 DAW 核对和修订"), 1),
+    ("transcribed.mscz", ("Transcription Project (MuseScore)", "转写工程 (MuseScore)"),
+     ("Native editable MSCZ project", "原生 MSCZ，可在 MuseScore 中改谱"), 1),
+    ("piano.musicxml", ("Piano Transcription Score", "钢琴转写谱"),
+     ("Piano estimate engraved on a grand staff by pitch", "整段录音的钢琴转写，上下谱表按音区排版"), 1),
+    ("piano.mid", ("Piano Transcription MIDI", "钢琴转写 MIDI"),
+     ("Candidate note attacks, releases, and pedal", "候选音符的原始起止时间和踏板"), 1),
+    ("piano-preview.mp3", ("Piano MIDI Preview", "钢琴转写试听"),
+     ("Playback with the original MIDI timing", "按 MIDI 时间直接回放"), 1),
+    ("analysis.md", ("Analysis Report", "分析报告"),
+     ("Keys, tonicizations, material, and bass", "调性/离调/材料/低音"), 2),
+    ("map.md", ("Harmony Map", "和声地图"),
+     ("Measure grid, Roman numerals, and recurring progressions", "小节网格 + 级数 + n-gram"), 2),
+    ("localkeys.md", ("Local Key Audit", "段内调性核验"),
+     ("Coverage gaps and tonicization targets", "覆盖率缺口 + 离调方向"), 2),
+    ("materials.md", ("Section Material", "乐段材料"),
+     ("Melody contour clusters and section labels", "旋律轮廓聚类 + 标签对照"), 2),
+    ("chords.json", ("Chord Data", "标准数据"),
+     ("Canonical chords-v1 data", "chords-v1(权威)"), 3),
+    ("voices.json", ("Stem Candidate Data", "分轨候选数据"),
+     ("Melody and bass candidates with diagnostics", "模型推定的旋律、低音与诊断"), 3),
+    ("instrumentation.json", ("Instrumentation and Routing", "配器与分轨路由"),
+     ("Instrument-family evidence and selected separation route", "按时间记录的乐器族证据及分轨选择"), 3),
+    ("transcription.json", ("Transcription Events", "转写事件"),
+     ("Candidate notes and MIDI paths", "候选音符与 MIDI 路径"), 3),
+    ("rhythm.struct.json", ("Rhythm Refinement Audit", "节奏吸附记录"),
+     ("Shared beats, triplet slots, and note-level edits", "共享拍点、三连音位置和逐音改动"), 3),
+    ("score-analysis.json", ("Score Data", "谱面数值化"),
+     ("Notes, durations, and notation by measure and part", "按小节和声部的音符、时值与记谱信息"), 3),
+    ("composition.json", ("Composition Data", "作曲分析数据"),
+     ("Classical, jazz, and modern harmony observations", "古典、爵士与现代和声的谱面证据"), 3),
+    ("score-review.html", ("Composition Review", "作曲分析与复核"),
+     ("Inspect observations by measure and revise pitches", "分小节查看观察项和修订音高"), 2),
+    ("band-evidence.json", ("Band Arrangement Evidence", "乐队编配素材"),
+     ("Harmony, beat, and stem candidates", "和声、节拍与分轨候选"), 3),
+    ("midi", ("Basic Pitch MIDI", "Basic Pitch 转写 MIDI"),
+     ("Unquantized candidate notes", "未量化候选音符"), 3),
+    ("lab", ("MIREX .lab", "MIREX .lab"),
+     ("Time-aligned chord labels", "和弦时间标签"), 3),
+    ("score.json", ("Score Checks", "谱面自检"),
+     ("Measure, quantization, and omission counts", "小节/量化/丢弃统计"), 3),
 ]
 
 
@@ -71,7 +100,8 @@ def contains_marker(path, marker):
     return path.is_file() and marker in path.read_text(encoding="utf-8", errors="replace")
 
 
-def collect(outdir: Path):
+def collect(outdir: Path, *, lang=None):
+    tr = translator(lang)
     tracks = []
     for chords_path in sorted(outdir.glob("*.chords.json")):
         name = chords_path.name.replace(".chords.json", "")
@@ -95,7 +125,8 @@ def collect(outdir: Path):
         transcription = doc.get("transcription") or {}
         stem_candidates = (transcription.get("stems") or {}).keys() - {"mix"}
         files = []
-        for suffix, label, desc, prio in ARTIFACTS:
+        for suffix, labels, descriptions, prio in ARTIFACTS:
+            label, desc = tr(*labels), tr(*descriptions)
             p = outdir / f"{name}.{suffix}"
             if not p.is_file():
                 continue
@@ -108,35 +139,40 @@ def collect(outdir: Path):
                         and not transcription)):
                 continue
             if stem_candidates and suffix in ("transcribed.musicxml", "transcribed.mscz"):
-                label = "模型分轨候选谱" if suffix == "transcribed.musicxml" else "模型分轨候选工程"
-                desc = "按模型候选输出排谱，配器待核对"
+                label = tr("Stem Candidate Score", "模型分轨候选谱") if suffix == "transcribed.musicxml" else tr("Stem Candidate Project", "模型分轨候选工程")
+                desc = tr("Engraved from model candidates. Check the instrument assignments.", "按模型候选输出排谱，配器待核对")
             if suffix == "lead.musicxml" and (score_checks.get("melody_source") or "").startswith("transcription-"):
-                desc = "转写音符提取的旋律候选及和弦标记"
+                desc = tr("Melody candidate from transcribed notes, with chord symbols", "转写音符提取的旋律候选及和弦标记")
             if suffix == "score.musicxml" and not has_voices and not score_checks.get("melody_used"):
-                desc = "由和弦符号生成的和声示意"
+                desc = tr("Harmony generated from chord symbols", "由和弦符号生成的和声示意")
             entry = {"suffix": suffix, "label": label, "desc": desc, "prio": prio, "name": p.name}
             if p.suffix == ".musicxml":
                 pdf = p.with_suffix(".pdf")
                 sheet = p.with_suffix(".sheet.html")
                 stamp = p.stat().st_mtime_ns
                 if sheet.is_file() and sheet.stat().st_mtime_ns >= stamp:
-                    entry.update(name=sheet.name, label=f"{label} · 五线谱",
-                                 desc=f"{desc}。点击小节并切换原曲与 MIDI 对照。",
-                                 secondary=p.name, secondary_label="编辑 MusicXML")
+                    entry.update(name=sheet.name, label=f"{label} · " + tr("Staff View", "五线谱"),
+                                 secondary=p.name, secondary_label=tr("Edit MusicXML", "编辑 MusicXML"))
                     if pdf.is_file() and pdf.stat().st_mtime_ns >= stamp:
                         entry["pdf"] = pdf.name
                 elif pdf.is_file() and pdf.stat().st_mtime_ns >= stamp:
                     entry.update(name=pdf.name, label=f"{label} · PDF",
-                                 secondary=p.name, secondary_label="编辑 MusicXML")
+                                 secondary=p.name, secondary_label=tr("Edit MusicXML", "编辑 MusicXML"))
             elif suffix == "player.html" and has_review:
-                desc = "同页查看和弦冲突、音符和鼓点候选" if has_voices else "随原曲查看和弦、拍号和段落"
-                entry.update(label="跟随播放与核对", desc=desc)
+                desc = (tr("Review chord conflicts, candidate notes, and drum onsets on the same page",
+                           "同页查看和弦冲突、音符和鼓点候选") if has_voices
+                        else tr("Follow chords, meter, and sections during playback", "随原曲查看和弦、拍号和段落"))
+                entry.update(label=tr("Player and Review", "跟随播放与核对"), desc=desc)
             elif suffix == "analysis.md" and combined:
-                entry.update(desc="拍号、转调、小节和声和离调" + ("、乐段材料" if mats.get("materials") else ""))
+                desc = tr("Meter, modulation, measure grid, and tonicization", "拍号、转调、小节和声和离调")
+                if mats.get("materials"):
+                    desc = tr("Meter, modulation, measure grid, tonicization, and section material",
+                              "拍号、转调、小节和声、离调与乐段材料")
+                entry.update(desc=desc)
             elif suffix == "piano.mid":
                 preview = outdir / f"{name}.piano-preview.mp3"
                 if preview.is_file():
-                    entry.update(secondary=preview.name, secondary_label="听钢琴回放")
+                    entry.update(secondary=preview.name, secondary_label=tr("Play Piano MIDI", "听钢琴回放"))
             files.append(entry)
         tracks.append({
             "name": name,
@@ -162,7 +198,11 @@ def collect(outdir: Path):
     return tracks
 
 
-def render(tracks, title, outdir):
+def render(tracks, title, outdir, *, lang=None):
+    lang = language_for(lang)
+    tr = translator(lang)
+    title = title if title is not None else tr("Music Analysis · Output Index", "音乐分析 · 产物索引")
+
     def link(entry):
         primary = f'<a href="{esc(quote(entry["name"]))}">{esc(entry["label"])}</a>'
         if "pdf" in entry:
@@ -177,31 +217,34 @@ def render(tracks, title, outdir):
         dur = t.get("duration")
         dur_txt = f"{int(dur)//60}:{int(dur)%60:02d}" if dur else "-"
         keys = " · ".join(f"{k['key']} {k['seconds']}s" for k in (t.get("key_by_section") or [])[:4])
-        amb = " <span class='warn'>ambiguous</span>" if t.get("ambiguous") else ""
+        amb = f" <span class='warn'>{tr('ambiguous', '不明确')}</span>" if t.get("ambiguous") else ""
         checks = t.get("checks") or {}
         check_bits = []
         if checks:
-            check_bits.append(f"{checks.get('bars', '-')} 小节")
+            check_bits.append(tr("Measures {count}", "{count} 小节", count=checks.get("bars", "-")))
             if "measures_match_meter" in checks:
-                check_bits.append("小节时值符合拍号 ✓" if checks["measures_match_meter"]
-                                  else "小节时值需核对 ⚠")
+                check_bits.append(tr("Measure lengths match meter ✓", "小节时值符合拍号 ✓") if checks["measures_match_meter"]
+                                  else tr("Check measure lengths ⚠", "小节时值需核对 ⚠"))
             elif checks.get("measures_uniform"):
-                check_bits.append("小节等长 ✓")
+                check_bits.append(tr("Uniform measure lengths ✓", "小节等长 ✓"))
             else:
-                check_bits.append("小节不等长 ⚠")
+                check_bits.append(tr("Uneven measure lengths ⚠", "小节不等长 ⚠"))
             if checks.get("melody_octave_fixed") is not None:
-                check_bits.append(f"八度修正 {checks['melody_octave_fixed']}")
+                check_bits.append(tr("Octave corrections {count}", "八度修正 {count}", count=checks["melody_octave_fixed"]))
         meters = " → ".join(f"{m['numerator']}/{m['denominator']}" for m in t.get("meter_map", []))
         if not meters and t.get("meter"):
             meters = f"{t['meter']}/4"
         timing = " · ".join(v for v in (f"{t['bpm']} BPM" if t.get("bpm") else "", meters) if v)
         stats = [
-            ("时长", dur_txt),
-            ("速度与拍号", timing or "-"),
-            ("和弦", f"{t.get('chords')} 个 · 转位 {t.get('inversions')}"),
-            ("结构", f"{t['sections']} 段" + (f" · 材料 {t['materials']}" if t["materials"] else "")),
-            ("离调", f"{t.get('tonicizations')} 事件 · 缺口 {t.get('gaps')}"),
-            ("谱面", " · ".join(check_bits) if check_bits else "-"),
+            (tr("Duration", "时长"), dur_txt),
+            (tr("Tempo and meter", "速度与拍号"), timing or "-"),
+            (tr("Chords", "和弦"), tr("{count} · Inversions {inversions}", "{count} 个 · 转位 {inversions}",
+                           count=t["chords"], inversions=t["inversions"])),
+            (tr("Structure", "结构"), tr("Sections {count}", "{count} 段", count=t["sections"])
+             + (tr(" · Materials {count}", " · 材料 {count}", count=t["materials"]) if t["materials"] else "")),
+            (tr("Tonicization", "离调"), tr("Events {events} · Gaps {gaps}", "{events} 事件 · 缺口 {gaps}",
+                                 events=t["tonicizations"], gaps=t["gaps"])),
+            (tr("Score", "谱面"), " · ".join(check_bits) if check_bits else "-"),
         ]
         stat_html = "".join(
             f"<div class='stat'><span>{esc(k)}</span><b>{esc(v)}</b></div>" for k, v in stats)
@@ -209,27 +252,29 @@ def render(tracks, title, outdir):
         for f in t["files"]:
             prio.setdefault(f["prio"], []).append(f)
         blocks = []
-        for p, label in ((1, "直接看 / 直接演奏"), (2, "分析"), (3, "数据与调试")):
+        groups = ((1, tr("Scores and Playback", "直接看 / 直接演奏")),
+                  (2, tr("Analysis", "分析")), (3, tr("Data Files", "数据文件")))
+        for p, label in groups:
             if p not in prio:
                 continue
             items = "".join(
                 f"<li>{link(f)}<span class='desc'>{esc(f['desc'])}</span></li>"
                 for f in sorted(prio[p], key=lambda x: x["suffix"]))
             if p == 3:
-                blocks.append(f"<details class='group'><summary>数据文件</summary><ul>{items}</ul></details>")
+                blocks.append(f"<details class='group'><summary>{label}</summary><ul>{items}</ul></details>")
             else:
                 blocks.append(f"<div class='group'><h3>{label}</h3><ul>{items}</ul></div>")
         cards.append(f"""
 <section class="card">
   <h2>{esc(t['title'])}</h2>
-  <p class="sub">{esc(t['engine'] or '?')} · 调性摘要 {esc(t['key'] or '-')}{amb}<br>
+  <p class="sub">{esc(t['engine'] or '?')} · {tr('Key summary', '调性摘要')} {esc(t['key'] or '-')}{amb}<br>
      {esc(keys)}</p>
   <div class="stats">{stat_html}</div>
   {''.join(blocks)}
 </section>""")
 
     return f"""<!doctype html>
-<html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{esc(title)}</title>
+<html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{esc(title)}</title>
 <style>
  body{{font-family:"Segoe UI","Microsoft YaHei",sans-serif;margin:24px;color:#263238;background:#fafafa}}
  h1{{font-size:20px;margin:0 0 6px}}
@@ -259,10 +304,10 @@ def render(tracks, title, outdir):
 </style></head><body>
 <h1>{esc(title)}</h1>
 <div class="lead">
- 打开五线谱可以点击小节定位，并切换原曲或 MIDI。每份谱也可下载 PDF 和编辑用 MusicXML。
+ {tr('Click a measure to seek. Switch between the recording and MIDI where available. Use the score links to open PDFs or edit MusicXML.', '点击五线谱的小节可定位。有对应音轨时可切换原曲与 MIDI，也可打开 PDF 或编辑 MusicXML。')}
 </div>
 {''.join(cards)}
-<p class="foot">由 10_bundle.py 生成 · 只读已有 JSON，不改变任何分析结果</p>
+<p class="foot">{tr('Generated by 10_bundle.py', '由 10_bundle.py 生成')}</p>
 </body></html>"""
 
 
@@ -273,14 +318,15 @@ def main():
         pass
     ap = argparse.ArgumentParser(description="bundle all artifacts into out/index.html")
     ap.add_argument("--outdir", default="out")
-    ap.add_argument("--title", default="音乐分析 · 产物索引")
+    ap.add_argument("--title")
+    add_language_argument(ap)
     args = ap.parse_args()
     outdir = Path(args.outdir)
-    tracks = collect(outdir)
+    tracks = collect(outdir, lang=args.lang)
     if not tracks:
         print(f"no *.chords.json under {outdir}", file=sys.stderr)
         sys.exit(1)
-    page = render(tracks, args.title, outdir)
+    page = render(tracks, args.title, outdir, lang=args.lang)
     out = outdir / "index.html"
     out.write_text(page, encoding="utf-8")
     print(f"[bundle] {len(tracks)} tracks -> {out}")

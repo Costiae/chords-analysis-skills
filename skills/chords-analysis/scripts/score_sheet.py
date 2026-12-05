@@ -17,6 +17,8 @@ import sys
 from tempfile import TemporaryDirectory
 from urllib.parse import quote
 
+from i18n import add_language_argument, language_for, translator
+
 
 def relative_url(path, directory):
     return quote(Path(os.path.relpath(path.resolve(), directory.resolve())).as_posix())
@@ -406,7 +408,9 @@ def position_pdf_text(root, ns, embedded_fonts):
 
 def export_sheet(musicxml, midi=None, audio=None, audio_start=0.0, title=None,
                  recording_name=None, pdf=True, musescore_bin=None, audio_map=None,
-                 performance_midi=None, performance_start=None, midi_start_q=0):
+                 performance_midi=None, performance_start=None, midi_start_q=0, *, lang=None):
+    lang = language_for(lang)
+    tr = translator(lang)
     title = title or musicxml.stem
     directory = musicxml.parent
     pages, timing = engrave(musicxml, pickup=bool(midi_start_q))
@@ -429,14 +433,16 @@ def export_sheet(musicxml, midi=None, audio=None, audio_start=0.0, title=None,
         tracks["midi"] = {"url": relative_url(preview, directory), "map": midi_map}
 
     files = []
-    links = [("MusicXML", musicxml), ("记谱 MIDI" if performance_midi else "MIDI 文件", midi)]
+    notation_label = tr("Notation MIDI", "记谱 MIDI")
+    performance_label = tr("Performance MIDI", "原时值 MIDI")
+    links = [("MusicXML", musicxml), (notation_label if performance_midi else tr("MIDI file", "MIDI 文件"), midi)]
     if performance_midi:
         origin = audio_map[0][1] if performance_start is None else performance_start
         performance_map = [[q, seconds - origin] for q, seconds in audio_map]
         target = directory / "audio" / f"{musicxml.stem}.performance.mp3"
         preview = midi_preview(performance_midi, target, performance_map[-1][1])
         tracks["performance"] = {"url": relative_url(preview, directory), "map": performance_map}
-        links.insert(0, ("原时值 MIDI", performance_midi))
+        links.insert(0, (performance_label, performance_midi))
     if pdf:
         destination = musicxml.with_suffix(".pdf")
         rendered = []
@@ -455,13 +461,29 @@ def export_sheet(musicxml, midi=None, audio=None, audio_start=0.0, title=None,
             links.insert(0, ("PDF", destination))
     page = musicxml.with_suffix(".sheet.html")
     template = Template(Path(__file__).with_name("score_sheet.html").read_text(encoding="utf-8"))
-    data = json.dumps({"timing": timing, "tracks": tracks}, ensure_ascii=False).replace("<", "\\u003c")
+    labels = {
+        "play": tr("Play", "播放"),
+        "pause": tr("Pause", "暂停"),
+        "playError": tr("Unable to play audio.", "无法播放音频。"),
+        "noTracks": tr("No playable tracks are available.", "没有可播放的音轨。"),
+        "loadError": tr("Audio could not load.", "音频加载失败。"),
+        "noOriginal": tr("No recording is attached to this score.", "此谱未附原曲。"),
+        "noMidi": tr("This score has no playable MIDI notes.", "此谱没有可发声的 MIDI 音符。"),
+        "pickup": tr("Pickup measure", "弱起小节"),
+        "measure": tr("Measure {number}", "第 {number} 小节"),
+        "seek": tr("Seek to {measure}", "跳至{measure}"),
+    }
+    data = json.dumps({"timing": timing, "tracks": tracks, "labels": labels},
+                      ensure_ascii=False).replace("<", "\\u003c")
     page.write_text(template.substitute(
-        title=html.escape(title), data=data,
+        lang=lang, title=html.escape(title), data=data, play=html.escape(labels["play"]),
+        downloads=tr("Downloads", "下载"), source_label=tr("Playback source", "播放来源"),
+        original=tr("Recording", "原曲"), position_label=tr("Score position", "谱面位置"),
+        staff_label=tr("Staff notation", "五线谱"),
         performance_button=('<button type="button" data-mode="performance" aria-pressed="false" '
-                            'disabled>原时值 MIDI</button>' if performance_midi else ''),
-        midi_label="记谱 MIDI" if performance_midi else "MIDI",
-        links=" ".join(f'<a href="{relative_url(path, directory)}">{label}</a>' for label, path in links),
+                            f'disabled>{html.escape(performance_label)}</button>' if performance_midi else ''),
+        midi_label=html.escape(notation_label) if performance_midi else "MIDI",
+        links=" ".join(f'<a href="{relative_url(path, directory)}">{html.escape(label)}</a>' for label, path in links),
         pages="\n".join(f'<article class="score-page">{svg}</article>' for svg in pages),
     ), encoding="utf-8")
     files.insert(0, page)
@@ -491,6 +513,7 @@ def main():
     parser.add_argument("--audio-start", type=float, default=0, help="Recording time of the first barline")
     parser.add_argument("--title")
     parser.add_argument("--no-pdf", action="store_true")
+    add_language_argument(parser)
     args = parser.parse_args()
     if args.midi_start_q < 0:
         parser.error("--midi-start-q must be nonnegative")
@@ -503,7 +526,7 @@ def main():
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
     export_sheet(args.musicxml, args.midi, args.audio, args.audio_start, args.title,
-                 pdf=not args.no_pdf, midi_start_q=args.midi_start_q)
+                 pdf=not args.no_pdf, midi_start_q=args.midi_start_q, lang=args.lang)
 
 
 if __name__ == "__main__":

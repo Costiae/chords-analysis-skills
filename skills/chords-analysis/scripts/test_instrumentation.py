@@ -52,12 +52,20 @@ class InstrumentationTest(unittest.TestCase):
                 calls.append((label, args))
                 return True
 
-            with patch.object(run_all, "analyze_instrumentation", side_effect=inspect),                     patch.object(run_all, "run", side_effect=run),                     patch.object(sys, "argv", ["run_all.py", str(audio), "--outdir", directory]):
+            argv = ["run_all.py", str(audio), "--outdir", directory, "--lang", "en"]
+            with patch.object(run_all, "analyze_instrumentation", side_effect=inspect), \
+                    patch.object(run_all, "run", side_effect=run), patch.object(sys, "argv", argv):
                 run_all.main()
             self.assertEqual(calls[0][0], "instrumentation")
             self.assertGreater(next(i for i, (label, _) in enumerate(calls) if "stem candidates" in label), 0)
             transcription = next(args for label, args in calls if "basic-pitch" in label)
             self.assertEqual(transcription[transcription.index("--profile") + 1], "detailed")
+            commands = {Path(args[0]).name: args for _, args in calls if args}
+            for script in ("03_summarize.py", "04_map.py", "06_local_keys.py", "07_sections.py",
+                           "08_score.py", "10_bundle.py", "11_player.py", "score_workbench.py"):
+                with self.subTest(script=script):
+                    args = commands[script]
+                    self.assertEqual(args[args.index("--lang") + 1], "en")
             report = json.loads((root / "band.instrumentation.json").read_text())
             self.assertEqual(report["routing"]["stems"], list(instrumentation.DETAILED_STEMS))
 

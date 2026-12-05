@@ -37,6 +37,8 @@ import sys
 from importlib import import_module
 from pathlib import Path
 
+from i18n import add_language_argument, language_for, translator
+
 PX_PER_SEC = 70.0
 LEFT = 96
 TOP = 0
@@ -193,7 +195,9 @@ def ensure_preview(src: Path, outdir: Path, name: str):
 
 
 def build_page(doc, voices, materials, struct, audio_rel, px, localkeys=None,
-               review_html=None, review_css=""):
+               review_html=None, review_css="", *, lang=None):
+    lang = language_for(lang)
+    tr = translator(lang)
     song = doc.get("song") or {}
     chords = [c for c in (doc.get("chords") or []) if c["label"] != "N"]
     segs = (doc.get("structure") or {}).get("segments") or []
@@ -328,8 +332,8 @@ def build_page(doc, voices, materials, struct, audio_rel, px, localkeys=None,
             y = top + i * SPACE
             add(f'<line x1="{LEFT}" y1="{y}" x2="{x(duration):.1f}" y2="{y}" '
                 f'stroke="#b0bec5" stroke-width="1"/>')
-    add(f'<text x="8" y="{TREBLE_TOP+4}" fill="#607d8b">旋律</text>')
-    add(f'<text x="8" y="{BASS_TOP+4}" fill="#607d8b">低音</text>')
+    add(f'<text x="8" y="{TREBLE_TOP+4}" fill="#607d8b">{tr("Melody", "旋律")}</text>')
+    add(f'<text x="8" y="{BASS_TOP+4}" fill="#607d8b">{tr("Bass", "低音")}</text>')
 
     # 调号:每个调性变化的段落起头画调号符号 + 调名
     SHARP_POS = {"treble": [77, 72, 79, 74, 69, 76, 71],
@@ -372,7 +376,7 @@ def build_page(doc, voices, materials, struct, audio_rel, px, localkeys=None,
         cur = " cur" if c.get("confidence") == "conflict" else ""
         add(f'<g class="ch{cur}" data-s="{a:.3f}"><text x="{x(a)+2:.1f}" y="{CHORD_Y}" '
             f'fill="#01579b" font-weight="600">{esc(c["label"])}</text>'
-            f'<title>{esc(c["label"])} {a:.1f}s bar {c.get("bar") or "-"}</title></g>')
+            f'<title>{esc(c["label"])} {a:.1f}s {tr("bar", "小节")} {c.get("bar") or "-"}</title></g>')
 
     # 音符:只画"音高 + 出现时刻"的散点。
     # 时值(符头/符尾)依赖转写出的音符长度,不可靠,所以不做任何节奏编码;
@@ -398,7 +402,7 @@ def build_page(doc, voices, materials, struct, audio_rel, px, localkeys=None,
             if show:
                 add(f'<text x="{x(a)-12:.1f}" y="{y+4:.1f}" fill="{color}" font-size="11">'
                     f'{show}</text>')
-            add(f'<title>{esc(n.get("name") or m)} {a:.2f}s · 测得 {b-a:.2f}s · {esc(ks)}</title></g>')
+            add(f'<title>{esc(n.get("name") or m)} {a:.2f}s · {tr("measured", "测得")} {b-a:.2f}s · {esc(ks)}</title></g>')
 
     draw_notes(melody, "treble", "#1a237e")
     draw_notes(bass, "bass", "#1b5e20")
@@ -412,16 +416,21 @@ def build_page(doc, voices, materials, struct, audio_rel, px, localkeys=None,
 
     audio_tag = (f'<audio id="au" src="{esc(audio_rel)}" preload="auto"></audio>'
                  if audio_rel else '<audio id="au" preload="auto"></audio>')
-    audio_note = "" if audio_rel else (
-        '<p class="warn">未找到音频文件或 ffmpeg,播放器将静音;谱面仍可拖动查看。</p>')
-    review_label = "和弦、音符与鼓点候选" if melody or bass else "和弦与段落核对图"
+    missing_audio = tr("Audio is unavailable. You can still scroll and inspect the score.",
+                       "音频不可用，仍可滚动查看谱面。")
+    audio_note = "" if audio_rel else f'<p class="warn">{esc(missing_audio)}</p>'
+    review_label = (tr("Chord, Note, and Drum Candidates", "和弦、音符与鼓点候选") if melody or bass
+                    else tr("Chord and Section Overview", "和弦与段落核对图"))
+    play, pause = tr("Play", "播放"), tr("Pause", "暂停")
+    playback_error = tr("Audio could not be played. Check that the file is readable.",
+                        "无法播放，请确认音频文件可读取。")
     review_panel = "" if review_html is None else (
         f'<details class="review"><summary>{review_label}</summary>{review_html}</details>'
     )
 
     return f"""<!doctype html>
-<html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{esc(song.get('title',''))} · 跟随播放</title>
+<html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc(song.get('title',''))} · {tr('Audio-following Player', '跟随播放')}</title>
 <style>
  html,body{{margin:0;height:100%;background:#fafafa;color:#263238;
    font-family:"Segoe UI","Microsoft YaHei",sans-serif}}
@@ -451,18 +460,18 @@ def build_page(doc, voices, materials, struct, audio_rel, px, localkeys=None,
  {review_css}
 </style></head><body>
 <header>
- <h1>{esc(song.get('title',''))} · 跟随播放</h1>
+ <h1>{esc(song.get('title',''))} · {tr('Audio-following Player', '跟随播放')}</h1>
  <div class="bar">
-  <button id="pp" type="button" title="播放/暂停 (空格)">播放</button>
-  <input id="seek" type="range" aria-label="播放位置" min="0" max="{duration:.2f}" step="0.01" value="0">
+  <button id="pp" type="button" title="{tr('Play/pause (Space)', '播放/暂停 (空格)')}">{play}</button>
+  <input id="seek" type="range" aria-label="{tr('Playback position', '播放位置')}" min="0" max="{duration:.2f}" step="0.01" value="0">
   <span class="time"><span id="cur">0:00</span> / <span id="dur">0:00</span></span>
-  <label><input id="follow" type="checkbox" checked> 跟随</label>
+  <label><input id="follow" type="checkbox" checked> {tr('Follow playback', '跟随')}</label>
  </div>
 </header>
 {audio_tag}
 {audio_note}
 <div class="wrap" id="wrap">{svg}</div>
-<div class="hint">点击谱面跳转。红色标出当前音符和和弦；悬停可查看原录音时间。</div>
+<div class="hint">{tr('Click the score to seek. Red marks the current note and chord. Hover to see the recording time.', '点击谱面跳转。红色标出当前音符和和弦。悬停可查看原录音时间。')}</div>
 {review_panel}
 <script>
 const au=document.getElementById('au'), wrap=document.getElementById('wrap');
@@ -507,14 +516,14 @@ function frame(){{
   if(playing) raf=requestAnimationFrame(frame);
 }}
 async function toggle(){{
-  if(playing){{ au.pause(); playing=false; pp.textContent='播放'; cancelAnimationFrame(raf); }}
+  if(playing){{ au.pause(); playing=false; pp.textContent={json.dumps(play, ensure_ascii=False)}; cancelAnimationFrame(raf); }}
   else {{
-    try {{ await au.play(); playing=true; pp.textContent='暂停'; raf=requestAnimationFrame(frame); }}
-    catch (err) {{ pp.title='无法播放，请确认音频文件可读取'; }}
+    try {{ await au.play(); playing=true; pp.textContent={json.dumps(pause, ensure_ascii=False)}; raf=requestAnimationFrame(frame); }}
+    catch (err) {{ pp.title={json.dumps(playback_error, ensure_ascii=False)}; }}
   }}
 }}
 pp.onclick=toggle;
-au.addEventListener('ended',()=>{{playing=false;pp.textContent='播放';}});
+au.addEventListener('ended',()=>{{playing=false;pp.textContent={json.dumps(play, ensure_ascii=False)};}});
 seek.oninput=()=>{{ au.currentTime=+seek.value; if(!playing) frame(); }};
 wrap.onclick=(ev)=>{{
   const r=wrap.querySelector('svg').getBoundingClientRect();
@@ -548,6 +557,7 @@ def main():
     ap.add_argument("--outdir", default="out")
     ap.add_argument("--px", type=float, default=PX_PER_SEC)
     ap.add_argument("--include-review", action="store_true", help="Embed the note and drum overview")
+    add_language_argument(ap)
     args = ap.parse_args()
 
     src = Path(args.chords)
@@ -584,11 +594,11 @@ def main():
         review = import_module("09_review")
         drums = review.load_review_drums(voices, vp.parent, outdir, name) if use_voices else []
         overview = review.build_html(doc, voices, mats, struct, review.PX_PER_SEC,
-                                     drums=drums, embedded=True)
+                                     drums=drums, embedded=True, lang=args.lang)
         overview_css = review.REVIEW_CSS
     outdir.mkdir(parents=True, exist_ok=True)
     page = build_page(doc, voices, mats, struct, audio_rel, args.px, localkeys=loc,
-                      review_html=overview, review_css=overview_css)
+                      review_html=overview, review_css=overview_css, lang=args.lang)
     out = outdir / f"{name}.player.html"
     out.write_text(page, encoding="utf-8")
     print(f"[{name}] -> {out}  audio={audio_rel}")
