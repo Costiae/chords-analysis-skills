@@ -277,7 +277,49 @@ def add_damper_directions(document, damper, positions):
         inserted[bar] += 1
 
 
-def write_score_xml(score, destination, pickup_padding=0, *, damper=(), positions=()):
+def add_playback_tempos(document, tempos, positions):
+    from lxml import etree
+
+    for mark in document.xpath(".//direction[direction-type/metronome]"):
+        mark.getparent().remove(mark)
+    measures = document.findall("part")[0].findall("measure")
+    divisions = 1
+    anchors = []
+    for measure in measures:
+        divisions = int(measure.findtext("attributes/divisions", str(divisions)))
+        first_note = next((i for i, node in enumerate(measure) if node.tag in ("note", "backup", "forward")),
+                          len(measure))
+        anchors.append((divisions, first_note))
+    inserted = defaultdict(int)
+    for q, tempo in tempos:
+        position = q + positions[0]
+        bar = bisect_right(positions, position + 1e-8) - 1
+        divisions, index = anchors[bar]
+        bpm = 60_000_000 / tempo
+        direction = etree.Element("direction")
+        kind = etree.SubElement(direction, "direction-type")
+        if q == 0:
+            mark = etree.SubElement(kind, "metronome")
+            etree.SubElement(mark, "beat-unit").text = "quarter"
+            etree.SubElement(mark, "per-minute").text = str(round(bpm))
+        else:
+            etree.SubElement(kind, "other-direction", {"print-object": "no"})
+        etree.SubElement(direction, "sound", tempo=f"{bpm:.9f}")
+        delta = round((position - positions[bar]) * divisions)
+        elements = [direction]
+        if delta:
+            # An explicit position survives import when no note starts at the tempo anchor.
+            forward, backup = etree.Element("forward"), etree.Element("backup")
+            for element in (forward, backup):
+                etree.SubElement(element, "duration").text = str(delta)
+            elements = [forward, direction, backup]
+        start = index + inserted[bar]
+        for i, element in enumerate(elements, start):
+            measures[bar].insert(i, element)
+        inserted[bar] += len(elements)
+
+
+def write_score_xml(score, destination, pickup_padding=0, *, damper=(), positions=(), drum_kit=False, tempos=()):
     from lxml import etree
     from music21 import clef, stream
     from music21.stream.makeNotation import makeTupletBrackets
@@ -301,12 +343,19 @@ def write_score_xml(score, destination, pickup_padding=0, *, damper=(), position
     path = notation.write("musicxml", fp=destination, makeNotation=False)
     document = etree.parse(str(path))
     regrouped = group_eighth_triplets(document, pickup_padding)
+    if drum_kit:
+        from drums import annotate_drum_staff
+
+        if not annotate_drum_staff(document):
+            raise ValueError("The score is missing its drum staff")
     if damper:
         add_damper_directions(document, damper, positions)
+    if tempos:
+        add_playback_tempos(document, tempos, positions)
     if pickup_padding:
         for measure in document.findall('part/measure[@number="0"]'):
             measure.set("implicit", "yes")
-    if pickup_padding or regrouped or damper:
+    if pickup_padding or regrouped or damper or drum_kit or tempos:
         document.write(str(path), encoding="utf-8", xml_declaration=True)
     return path
 

@@ -36,7 +36,7 @@ from performance_midi import check_score_midi, read_performance_notes, write_not
 from rhythm_snap import upper_attack_groups
 from score_context import (QUALITY_TO_M21, add_harmony_context, add_key_context, key_positions,
                            split_label, write_score_xml)
-from score_grid import Grid, QUANT, insert_tied_duration, tempo_marks
+from score_grid import Grid, QUANT, insert_tied_duration, playback_tempos, tempo_marks
 from transcription_score import TRANSCRIPTION_SUFFIX, time_grid
 
 MELODY_RANGE = (48, 84)   # C3..C6,人声/主旋律的合理音域
@@ -523,7 +523,8 @@ def main():
         with TemporaryDirectory(dir=outdir) as work:
             xml = Path(work) / xml_path.name
             midi = Path(work) / midi_path.name
-            write_score_xml(notation, xml, grid.pickup_padding)
+            write_score_xml(notation, xml, grid.pickup_padding, positions=grid.positions,
+                            tempos=playback_tempos(grid, grid.bars))
             write_note_midi(midi, notes, grid, doc, score_bars=grid.bars)
             check_score_midi(xml, midi, grid.pickup_padding)
             xml.replace(xml_path)

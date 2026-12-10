@@ -11,22 +11,24 @@ import json
 import math
 import os
 from pathlib import Path
+from shutil import copyfile
 from statistics import median
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import zipfile
 
+from drums import DRUM_PART_NAME, DRUM_STEM, shape_cymbal_midi
 from i18n import add_language_argument, translator
 from mix_balance import (BALANCE_SUFFIX, aligned_audio, apply_track_volumes,
-                         estimate_mix_balance, read_track_volumes)
+                         estimate_mix_balance, gain_overrides, read_track_volumes)
 from motif_rhythm import refine_motif_releases
 from performance_midi import (PERFORMANCE_SUFFIX, check_score_midi, piano_damper_events, read_performance_notes,
-                              read_piano_pedal, write_note_midi, write_performance_edits)
+                              read_piano_pedal, reuse_notation_tempos, write_note_midi, write_performance_edits)
 from rhythm_snap import (RHYTHM_STRUCT_SUFFIX, acoustic_attacks, connect_upper_attacks,
                          refine_pedal_releases, review_recording)
 from score_context import add_harmony_context, add_key_context, key_positions, notation_key, write_score_xml
-from score_grid import Grid, NOTE_TICKS, PIANO_HAND_SPLIT, insert_tied_duration, tempo_marks
+from score_grid import Grid, NOTE_TICKS, PIANO_HAND_SPLIT, insert_tied_duration, playback_tempos, tempo_marks
 
 
 TRANSCRIPTION_SUFFIX = ".transcription.json"
@@ -39,6 +41,7 @@ STEM_LABELS = {
     "piano": "Piano candidate",
     "other": "Demucs other candidate",
     "mix": "Full mix",
+    DRUM_STEM: DRUM_PART_NAME,
 }
 PIANO_STAVES = ("piano-upper", "piano-lower")
 
@@ -111,14 +114,41 @@ def assign_voices(events):
     return voices
 
 
-def quantized_stem_notes(events, grid, triplets):
+def separate_drum_retriggers(events, spans, grid):
+    """Use a finer local subdivision where two drum attacks round onto the same slot."""
+    by_pitch = defaultdict(list)
+    for index, event in enumerate(events):
+        by_pitch[event["midi"]].append(index)
+    for indexes in by_pitch.values():
+        groups = [(start, list(group)) for start, group in groupby(indexes, key=lambda i: spans[i][0])]
+        previous = grid.positions[0] - 1
+        for i, (start, group) in enumerate(groups):
+            following = groups[i + 1][0] if i + 1 < len(groups) else None
+            if len(group) == 1:
+                previous = start
+                continue
+            for division in (8, 16, 24, NOTE_TICKS):
+                onsets = [max(grid.positions[0], Fraction(round(grid.time_to_pos(events[j]["start"]) * division),
+                                                          division)) for j in group]
+                if (onsets[0] <= previous or (following is not None and onsets[-1] >= following)
+                        or any(right <= left for left, right in zip(onsets, onsets[1:]))):
+                    continue
+                for j, onset in zip(group, onsets):
+                    spans[j] = onset, max(onset + Fraction(1, division), spans[j][1])
+                break
+            previous = spans[group[-1]][0]
+
+
+def quantized_stem_notes(events, grid, triplets, preserve_drum_retriggers=False):
     """Resolve same-pitch collisions created by snapping before routing voices."""
+    events = sorted(events, key=lambda note: note["start"])
+    spans = [grid.note_span(event["start"], event["end"], triplets) for event in events]
+    if any(span is None for span in spans):
+        raise ValueError("The score starts after a transcribed note")
+    if preserve_drum_retriggers:
+        separate_drum_retriggers(events, spans, grid)
     pitches = defaultdict(list)
-    for event in sorted(events, key=lambda note: note["start"]):
-        span = grid.note_span(event["start"], event["end"], triplets)
-        if span is None:
-            raise ValueError("The score starts after a transcribed note")
-        start, end = span
+    for event, (start, end) in zip(events, spans):
         lane = pitches[event["midi"]]
         if lane:
             previous = lane[-1]
@@ -129,6 +159,23 @@ def quantized_stem_notes(events, grid, triplets):
             previous["end"] = min(previous["end"], start)
         lane.append({**event, "start": start, "end": end, "velocity": event.get("velocity", 0.7)})
     return [note for lane in pitches.values() for note in lane]
+
+
+def drum_engraving_durations(notes, grid):
+    """Engrave one chord per strike position, leaving space before the next strike."""
+    chords = [(start, list(group)) for start, group in groupby(
+        sorted(notes, key=lambda event: event["start"]), key=lambda event: event["start"])]
+    figures = tuple(Fraction(1, n) for n in (3, 4, 6, 8, 12, 16, 24, NOTE_TICKS))
+    for i, (onset, chord) in enumerate(chords):
+        grid.ensure_position(onset + figures[-1])
+        limit = min(max(event["end"] for event in chord), grid.positions[grid.bar_of(onset) + 1],
+                    math.floor(onset) + 1)
+        if i + 1 < len(chords):
+            limit = min(limit, chords[i + 1][0])
+        duration = next(figure for figure in figures if figure <= limit - onset)
+        for event in chord:
+            event["end"] = onset + duration
+    return notes
 
 
 def split_into_bars(events, edges):
@@ -168,6 +215,39 @@ def fill_voice(voice, events, bar_start, bar_end, hide_rests, triplet_offsets=()
         item.quarterLength = Fraction(right - left, NOTE_TICKS)
         insert_tied_duration(voice, Fraction(left - bar_start, NOTE_TICKS), item,
                              triplet_offsets=triplet_offsets)
+
+
+def separate_sustains(lanes, bar_start, bar_end, triplet_offsets):
+    """Move a sustained group to an independent stem if it saves noteheads."""
+    from music21 import stream
+
+    first, second = lanes if len(lanes) == 2 else (lanes[0], [])
+
+    def noteheads(voice_events):
+        voice = stream.Voice()
+        fill_voice(voice, voice_events, bar_start, bar_end, False, triplet_offsets)
+        return sum(len(event.pitches) for event in voice.notes)
+
+    best = None
+    original = None
+    for source, target, reverse in ((first, second, False), (second, first, True)):
+        for event in sorted(source):
+            start, end, _ = event
+            if not (bar_start <= start and end <= bar_end and end - start >= NOTE_TICKS):
+                continue
+            if not any(start < boundary < end for left, right, _ in source for boundary in (left, right)):
+                continue
+            overlaps = [other for other in target if other[0] < end and start < other[1]]
+            if any(left < bar_start or right > bar_end for left, right, _ in overlaps):
+                continue
+            moving = [other for other in source if other != event] + overlaps
+            sustained = [other for other in target if other not in overlaps] + [event]
+            if original is None:
+                original = noteheads(first) + noteheads(second)
+            cost = noteheads(moving) + noteheads(sustained)
+            if original - cost >= 2 and (best is None or cost < best[0]):
+                best = cost, (sustained, moving) if reverse else (moving, sustained)
+    return None if best is None else best[1]
 
 
 @lru_cache(maxsize=32)
@@ -228,8 +308,8 @@ def mark_accidentals(part):
 
 
 def build_score(document, structure, title, fallback_bpm=120, fallback_meter=4, timing=None,
-                analysis=None, materials=None, *, lang=None):
-    from music21 import clef, instrument, layout, metadata, meter, stream
+                analysis=None, materials=None, *, lang=None, independent_sustains=False):
+    from music21 import clef, instrument, layout, metadata, meter, pitch, stream
 
     if document.get("schema") != "transcription-v1":
         raise ValueError("Expected a transcription-v1 document")
@@ -252,8 +332,11 @@ def build_score(document, structure, title, fallback_bpm=120, fallback_meter=4, 
     for event in notes:
         notes_by_stem[event["stem"]].append(event)
     triplets = {stem: grid.triplet_beats(events) for stem, events in notes_by_stem.items()}
-    score_notes = [event for stem, events in notes_by_stem.items()
-                   for event in quantized_stem_notes(events, grid, triplets[stem])]
+    score_notes = []
+    for stem, events in notes_by_stem.items():
+        use_kit = stem == DRUM_STEM
+        taken = quantized_stem_notes(events, grid, triplets[stem], preserve_drum_retriggers=use_kit)
+        score_notes.extend(drum_engraving_durations(taken, grid) if use_kit else taken)
     last_tick = max(int(event["end"] * NOTE_TICKS) for event in score_notes)
     # Locate continuous controls more precisely than note subdivisions. Both
     # the MusicXML exporter and the MIDI writer can represent 1/240 exactly.
@@ -284,31 +367,51 @@ def build_score(document, structure, title, fallback_bpm=120, fallback_meter=4, 
     keys = key_positions(analysis or {}, grid, bar_count)
     key_offsets = [position for position, _ in keys]
     tracks = defaultdict(lambda: defaultdict(set))
+    keyboard_staves = piano or ("piano" in notes_by_stem and len(notes_by_stem) > 1)
     for event in score_notes:
         onset, release, midi = event["start"], event["end"], event["midi"]
-        staff = PIANO_STAVES[0 if midi >= PIANO_HAND_SPLIT else 1] if piano else event["stem"]
+        staff = event["stem"]
+        if piano or (keyboard_staves and staff == "piano"):
+            staff = PIANO_STAVES[0 if midi >= PIANO_HAND_SPLIT else 1]
         key_index = bisect_right(key_offsets, onset) - 1
-        name = pitch_name(midi, keys[key_index][1] if key_index >= 0 else None)
+        name = pitch_name(midi, keys[key_index][1] if key_index >= 0 and staff != DRUM_STEM else None)
         tracks[staff][int(onset * NOTE_TICKS), int(release * NOTE_TICKS)].add(name)
 
     first_part = True
-    stem_order = PIANO_STAVES if piano else (*STEM_LABELS, *sorted(tracks.keys() - STEM_LABELS.keys()))
+    if piano:
+        stem_order = PIANO_STAVES
+    else:
+        ordered = ("vocals", "guitar", *(PIANO_STAVES if keyboard_staves else ("piano",)),
+                   "bass", DRUM_STEM, "other")
+        stem_order = (*ordered, *sorted(tracks.keys() - set(ordered)))
     single_track_triplets = next(iter(triplets.values()))
+    keyboard_parts = []
     for stem in stem_order:
-        if not piano and stem not in tracks:
+        keyboard = keyboard_staves and stem in PIANO_STAVES
+        if not keyboard and stem not in tracks:
             continue
-        staff_triplets = triplets.get(stem, single_track_triplets)
-        if piano:
-            # One rhythmic voice per hand. Each sounding note keeps its own tie chain.
+        staff_triplets = triplets.get("piano" if keyboard else stem, single_track_triplets)
+        if piano or stem == DRUM_STEM:
+            # Give each hand or drum kit one rhythmic voice with per-note ties.
             lanes = [[(start, end, pitches) for (start, end), pitches in tracks[stem].items()]]
         else:
             lanes = assign_voices(tracks[stem])
+            limit = 2 if keyboard or stem == "guitar" else MAX_VOICES
+            if (keyboard or stem in ("guitar", "other")) and len(lanes) > limit:
+                # Keep each instrument on its staff. Ties in the last voice
+                # retain every sounding pitch and its own release.
+                overflow = [event for lane in lanes[limit - 1:] for event in lane]
+                lanes[limit - 1:] = [overflow]
+            if not lanes:
+                lanes = [[]]
         voices = [split_into_bars(lane, edges) for lane in lanes]
         for index in range(0, len(voices), MAX_VOICES):
-            part = (stream.PartStaff if piano else stream.Part)(id=f"{stem}-{index // MAX_VOICES + 1}")
-            part.partName = "Piano" if piano else STEM_LABELS.get(stem, stem)
-            if piano and first_part:
-                part.insert(0, instrument.Piano())
+            part = (stream.PartStaff if keyboard else stream.Part)(id=f"{stem}-{index // MAX_VOICES + 1}")
+            part.partName = "Piano" if keyboard else STEM_LABELS.get(stem, stem)
+            if keyboard:
+                if not keyboard_parts:
+                    part.insert(0, instrument.Piano())
+                keyboard_parts.append(part)
             if index:
                 part.partName += f" ({index // MAX_VOICES + 1})"
             staff_voices = voices[index:index + MAX_VOICES]
@@ -317,33 +420,56 @@ def build_score(document, structure, title, fallback_bpm=120, fallback_meter=4, 
                 measure = stream.Measure(number=bar if grid.pickup_padding else bar + 1)
                 if bar == 0:
                     measure.paddingLeft = grid.pickup_padding
-                    measure.insert(0, clef.BassClef() if stem in ("bass", "piano-lower") else clef.TrebleClef())
+                    clefs = {DRUM_STEM: clef.PercussionClef, "bass": clef.BassClef, "piano-lower": clef.BassClef}
+                    measure.insert(0, clefs.get(stem, clef.TrebleClef)())
                 if not bar or grid.signatures[bar] != grid.signatures[bar - 1]:
                     n, d = grid.signatures[bar]
                     measure.insert(0, meter.TimeSignature(f"{n}/{d}"))
                 if first_part:
                     for offset, mark in marks[bar]:
                         measure.insert(offset, mark)
-                for voice_num, bars in enumerate(staff_voices, start=1):
-                    events = bars.get(bar, [])
+                start, end = edges[bar:bar + 2]
+                beat_triplets = grid.triplets_in_bar(bar, staff_triplets)
+                bar_lanes = [bars.get(bar, []) for bars in staff_voices]
+                split = None
+                if independent_sustains and (keyboard or stem in ("guitar", "piano")):
+                    split = separate_sustains(bar_lanes, start, end, beat_triplets)
+                directions = ()
+                if split:
+                    bar_lanes = split
+                    # Use the rendered registers to distinguish the two rhythms on the staff.
+                    registers = [median(pitch.Pitch(name).ps for _, _, heads in lane for name in heads)
+                                 for lane in bar_lanes]
+                    directions = ("up", "down") if registers[0] >= registers[1] else ("down", "up")
+                for voice_num, events in enumerate(bar_lanes, start=1):
                     if voice_num > 1 and not events:
                         continue
                     voice = measure
-                    if len(staff_voices) > 1:
+                    if len(bar_lanes) > 1:
                         voice = stream.Voice(id=voice_num)
                         measure.insert(0, voice)
-                    fill_voice(voice, events, edges[bar], edges[bar + 1], hide_rests=voice_num > 1,
-                               triplet_offsets=grid.triplets_in_bar(bar, staff_triplets))
+                    fill_voice(voice, events, start, end, hide_rests=voice_num > 1,
+                               triplet_offsets=beat_triplets)
+                    if split:
+                        for item in voice.notes:
+                            item.stemDirection = directions[voice_num - 1]
+                        if voice_num == 1:
+                            for rest in voice.getElementsByClass("Rest"):
+                                onset = start + round(rest.offset * NOTE_TICKS)
+                                release = onset + round(rest.quarterLength * NOTE_TICKS)
+                                if any(left <= onset and release <= right for left, right, _ in bar_lanes[1]):
+                                    rest.style.hideObjectOnPrint = True
                 part.insert(grid.positions[bar] - grid.pickup_padding, measure)
                 measures.append(measure)
-            add_key_context(measures, grid, keys, show_text=first_part)
-            mark_accidentals(part)
-            if first_part and analysis:
-                add_harmony_context(measures, grid, analysis, materials)
+            if stem != DRUM_STEM:
+                add_key_context(measures, grid, keys, show_text=first_part)
+                mark_accidentals(part)
+                if first_part and analysis:
+                    add_harmony_context(measures, grid, analysis, materials)
             score.insert(0, part)
             first_part = False
-    if piano and len(score.parts) > 1:
-        score.insert(0, layout.StaffGroup(score.parts, name="Piano", symbol="brace", barTogether=True))
+    if len(keyboard_parts) > 1:
+        score.insert(0, layout.StaffGroup(keyboard_parts, name="Piano", symbol="brace", barTogether=True))
     return score
 
 
@@ -375,6 +501,17 @@ def write_project(musicxml, destination, executable=None, overwrite=False):
     print(destination)
 
 
+def track_gain_option(value):
+    try:
+        name, raw = value.split("=", 1)
+        db = float(raw)
+        if name.strip() and math.isfinite(db):
+            return name.strip(), db
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("Expected TRACK=DB with a finite gain")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path, help="A .transcription.json file or a piano performance MIDI")
@@ -391,7 +528,17 @@ def main():
     parser.add_argument("--connect-upper-attacks", action="store_true",
                         help="Write right-hand MIDI key releases at the next engraved attack")
     parser.add_argument("--no-rhythm-snap", action="store_true", help="Keep detected times when creating the source MIDI")
+    parser.add_argument("--independent-sustains", action="store_true",
+                        help="Reduce unnecessary ties on piano and guitar with independent stems")
+    parser.add_argument("--reuse-notation-midi", type=Path,
+                        help="Retain a previous notation MIDI and its tempo map for a layout-only export")
     parser.add_argument("--balance-stems", action="store_true", help="Set MIDI track volumes from aligned audio stems")
+    parser.add_argument("--track-gain", type=track_gain_option, action="append", default=[], metavar="TRACK=DB",
+                        help="Trim one MIDI track relative to its current level, e.g. bass=-7 (repeatable)")
+    parser.add_argument("--shape-cymbals", action="store_true",
+                        help="Recalculate generic cymbal MIDI velocities from the drum stem")
+    parser.add_argument("--hybrid-vocals", action="store_true",
+                        help="Add playback with the separated original vocal and MIDI accompaniment")
     parser.add_argument("--bpm", type=float, default=120, help="Fallback quarter-note BPM (120)")
     parser.add_argument("--meter", type=int, default=4, help="Fallback beats per bar (4, quarter-note beat)")
     parser.add_argument("--mscz", action="store_true", help="Also export a native MuseScore project")
@@ -447,6 +594,18 @@ def main():
     performance_start = None
     if args.piano_midi and performance is not None:
         parser.error("--performance-midi expects a transcription JSON input")
+    if args.piano_midi and (args.shape_cymbals or args.hybrid_vocals):
+        parser.error("Stem playback options require a multitrack transcription JSON")
+    gains = dict(args.track_gain)
+    if len(gains) != len(args.track_gain):
+        parser.error("--track-gain can specify each track once")
+    if args.piano_midi and gains:
+        parser.error("--track-gain requires a transcription JSON")
+    reference_audio = aligned_audio(document, args.input.parent) if args.shape_cymbals or args.hybrid_vocals else {}
+    if args.shape_cymbals and DRUM_STEM not in reference_audio:
+        parser.error("--shape-cymbals needs the matching drum WAV in the separation manifest")
+    if args.hybrid_vocals and "vocals" not in reference_audio:
+        parser.error("--hybrid-vocals needs the matching vocal WAV in the separation manifest")
     suffix = "piano" if args.piano_midi else "transcribed"
     musicxml = outdir / f"{name}.{suffix}.musicxml"
     midi = musicxml.with_suffix(".mid")
@@ -513,10 +672,13 @@ def main():
                     "changes": previous_release.get("changes", []) + edits}}
             elif performance is None:
                 pedals = document.get("pedals") or ()
-                if not args.no_rhythm_snap:
+                pitched = [event for event in notes if event["stem"] != DRUM_STEM]
+                if not args.no_rhythm_snap and pitched:
                     measured = time_grid(structure, duration, args.bpm, args.meter)
-                    notes, structure = review_recording(notes, structure, measured, original,
-                                                        source or timing_source, pedals)
+                    updated, structure = review_recording(pitched, structure, measured, original,
+                                                          source or timing_source, pedals)
+                    notes = sorted([*updated, *(event for event in notes if event["stem"] == DRUM_STEM)],
+                                   key=lambda event: event["start"])
                 else:
                     structure = {**structure, "rhythm_snap": {"status": "disabled", "changes": []}}
                 performance = outdir / f"{name}{PERFORMANCE_SUFFIX}"
@@ -554,6 +716,12 @@ def main():
                 staged_performance = work / "connected.mid"
                 write_performance_edits(midi_source, staged_performance, releases, performance_start,
                                         allow_release_extension=True)
+            if args.shape_cymbals:
+                shaped = work / "cymbals.mid"
+                shape_cymbal_midi(staged_performance or performance, shaped, reference_audio[DRUM_STEM],
+                                  performance_start)
+                performance = outdir / f"{name}{PERFORMANCE_SUFFIX}"
+                staged_performance = shaped
             auto_balance = args.performance_midi is None and bool(document.get("separations"))
             if args.balance_stems or auto_balance:
                 playback_midi = staged_performance or performance
@@ -570,6 +738,17 @@ def main():
                 elif args.balance_stems:
                     print("[WARN] Stem balance requires at least two usable aligned audio stems and FFmpeg",
                           file=sys.stderr)
+            if gains:
+                current = staged_performance or performance
+                overrides = gain_overrides(current, gains)
+                adjusted = work / "track-gain.mid"
+                apply_track_volumes(current, adjusted, {stem: item["cc7"] for stem, item in overrides.items()})
+                performance = outdir / f"{name}{PERFORMANCE_SUFFIX}"
+                staged_performance = adjusted
+                mix_report.setdefault("method", "midi-track-gain")
+                entries = mix_report.setdefault("stems", {})
+                for stem, item in overrides.items():
+                    entries.setdefault(stem, {}).update(item)
             if staged_performance is not None:
                 staged_structure = work / f"{name}{RHYTHM_STRUCT_SUFFIX}"
                 staged_structure.write_text(json.dumps(structure, ensure_ascii=False, indent=2) + "\n",
@@ -583,20 +762,29 @@ def main():
                 document["layout"] = "piano"
         timing = {}
         score = build_score(document, structure, name, args.bpm, args.meter, timing=timing,
-                            analysis=analysis, materials=materials, lang=args.lang)
+                            analysis=analysis, materials=materials, lang=args.lang,
+                            independent_sustains=args.independent_sustains)
         temporary_score = work / musicxml.name
         temporary_midi = work / midi.name
         damper = timing["score_damper"]
         score_grid = timing["grid"]
         bar_count = timing["score_bars"]
-        write_score_xml(score, temporary_score, score_grid.pickup_padding,
-                        damper=damper, positions=score_grid.positions[:bar_count + 1])
         score_notes = timing["score_notes"]
         if args.piano_midi:
             score_notes = [{**note, "stem": "piano"} for note in score_notes]
         write_note_midi(temporary_midi, score_notes, timing["grid"], analysis,
                         score_bars=bar_count, damper=damper, track_volumes=track_volumes)
-        check_score_midi(temporary_score, temporary_midi, timing["grid"].pickup_padding)
+        padding = score_grid.pickup_padding
+        if args.reuse_notation_midi is not None:
+            tempos = reuse_notation_tempos(args.reuse_notation_midi, temporary_midi,
+                                           padding, score_grid.positions[bar_count] - padding)
+            copyfile(args.reuse_notation_midi, temporary_midi)
+        else:
+            tempos = playback_tempos(score_grid, bar_count)
+        write_score_xml(score, temporary_score, padding,
+                        damper=damper, positions=score_grid.positions[:bar_count + 1],
+                        drum_kit=any(event["stem"] == DRUM_STEM for event in score_notes), tempos=tempos)
+        check_score_midi(temporary_score, temporary_midi, padding)
         if staged_performance is not None:
             staged_performance.replace(performance)
             staged_structure.replace(outdir / staged_structure.name)
@@ -616,6 +804,7 @@ def main():
     export_previews(musicxml, midi=midi, audio=original, audio_map=timing["audio_map"],
                     performance_midi=performance, performance_start=performance_start,
                     midi_start_q=timing["grid"].pickup_padding,
+                    vocal_stem=reference_audio.get("vocals"),
                     title=f"{name} · {caption}", recording_name=name,
                     pdf=not args.no_pdf, musescore_bin=args.musescore_bin, lang=args.lang)
     if args.mscz:

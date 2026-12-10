@@ -89,6 +89,9 @@ The pipeline uses BTC-170 with madmom CNN+CRF when BTC weights are available, an
 
 - The default `auto` profile uses local YAMNet evidence to select original-audio, four-source, or six-source transcription. Override it with `--transcription-profile mix|standard|detailed`. Use `--skip stems` to keep the original mix for transcription. The beat model may still use internal separation.
 - New multitrack playback MIDI uses the aligned stems and FFmpeg to match each instrument's relative loudness. Use `transcription_score.py --performance-midi take.mid --balance-stems` to recalibrate an existing take with its matching transcription and stems. `*.mix-balance.json` records reference levels and per-channel volume settings.
+- Use `transcription_score.py --performance-midi take.mid --track-gain bass=-7` to trim a named track by decibels relative to the input MIDI. The revised performance and notation MIDI both use the new channel level.
+- Notation playback follows compact tempo segments fitted to recording beats. For an existing performance MIDI, `transcription_score.py --shape-cymbals` recalculates the generic cymbal velocities from its matching drum stem. Add `--hybrid-vocals` to include a score playback mode with the separated recording vocal and the performance MIDI accompaniment.
+- Playable and printed scores use instrument abbreviations and a piano grand staff in band transcriptions. Guitar stays on one staff. Solo piano playback and print views leave automatic harmony labels in the editable source. Lead sheets show the melody, chord symbols and rehearsal marks.
 - Add `--transcription-mscz` with MuseScore Studio installed to export an editable project. `--musescore-bin` or `MUSESCORE_BIN` selects the executable where needed. Use `--skip pdf` to omit PDFs.
 - Supply `--meter-map meters.json` for corrected barlines or mixed meter. Its `changes` array takes entries such as `{"bar":17,"numerator":6,"denominator":8}`. Start with bar 1 and use increasing bar numbers. An optional `downbeats` array supplies increasing recording times in seconds.
 
@@ -103,6 +106,8 @@ Analyze an existing MusicXML, MXL, MIDI, MSCZ, MSCX, or compact band-events JSON
 ```
 
 The workbench can loop a measure, revise pitches, and save edits as JSON for `--edits`. Use `--order` for performed repeats and `--anchors` for recording-time anchors on the performed timeline. For an existing score, `score_sheet.py --audio-start` aligns the first barline to the recording. Supplying `--midi` checks the engraved pitches, attacks, and releases against the notation MIDI.
+
+The [engraving and verification standard](skills/chords-analysis/references/engraving.zh-CN.md) includes a reproducible dense-piano example and checks for score layout, MIDI agreement, and recording comparison.
 
 Standalone transcription export accepts `--piano-midi` for a single-piano MIDI with its pedal events, or `--piano-layout` for a one-track piano transcription. Use `--performance-midi` for reviewed note events on the recording timeline. `--review-motifs` and repeatable `--release-reference` add independent rhythm and release checks. Use `--no-rhythm-snap` in the standalone exporter or `--skip rhythm-snap` in the pipeline to retain detector timing. When reusing an existing beat grid, pass its `*.rhythm.struct.json` as `--struct`. Save manual notation edits to a separate MusicXML or an MSCZ project before regenerating the draft.
 

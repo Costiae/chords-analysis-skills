@@ -284,6 +284,10 @@ All remote weights go through `scripts/models.py` + `models/manifest.json`:
    recording and the corresponding score MIDI without losing the score position.
    The lead-sheet MIDI plays the engraved melody. Chord symbols guide the reader.
    The transcription and piano draft exports provide the same sheet and PDF.
+   Follow the [engraving and verification standard](references/engraving.zh-CN.md)
+   when preparing or revising the reading score. Use its reproducible example
+   and release checks for dense notation, and correct supported musical changes
+   in the performance events before rebuilding the score and its playback.
    The transcription player also compares the original with `.performance.mid`,
    which uses the recording time axis. For a single mix or piano track the
    pipeline uses independent acoustic attacks, measured beats, and recurring
@@ -294,10 +298,10 @@ All remote weights go through `scripts/models.py` + `models/manifest.json`:
    If the melody stem is unavailable, the lead sheet uses a melody candidate from
    the matching note transcription. With no usable melody notes, deliver the
    harmonic map and analysis score.
-   Measures are padded to exactly one bar; the score starts at the first downbeat
-   (audio before it is not notated). Melody is folded into C3–C6 and octave-
-   corrected. Requires `music21` (8.3.0 is the last release supporting Python
-   3.9); the step skips cleanly without it.
+   Complete measures fill the local meter. A reviewed pickup retains its actual
+   duration before the first complete measure. Melody is folded into C3–C6 and
+   octave-corrected. Requires `music21` (8.3.0 is the last release supporting
+   Python 3.9). The step skips cleanly without it.
 4f. **Human review page** (the "AI got it wrong, a human can check" artifact):
    ```
    <PY> -W ignore <skill-dir>/scripts/09_review.py out/<name>.chords.json --outdir out

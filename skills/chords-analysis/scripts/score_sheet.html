@@ -19,12 +19,15 @@
   button[aria-pressed="true"] { color: var(--accent); background: #e1f1ea; border-color: #91c0b0; }
   #play { min-width: 68px; background: var(--accent); color: #fff; border-color: var(--accent); }
   button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-  .modes { display: flex; gap: 4px; }
+  .modes { display: flex; flex-wrap: wrap; gap: 4px; }
   #position { flex: 1 1 130px; min-width: 70px; accent-color: var(--accent); }
   output { color: var(--muted); font-variant-numeric: tabular-nums; }
   #status { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
   #status:empty { display: none; }
   main { max-width: 950px; margin: 16px auto 48px; padding: 0 8px; }
+  main.score-wide { max-width: 1340px; }
+  .score-wide .score-page { overflow-x: auto; }
+  .score-wide .score-page > svg { min-width: 850px; }
   .score-page { background: #fff; margin: 0 0 12px; border: 1px solid var(--line); }
   .score-page > svg { display: block; width: 100%; height: auto; }
   .measure.playable { cursor: pointer; scroll-margin-block: 130px 24px; }
@@ -40,6 +43,7 @@
     nav, .transport, #status, .score-shade, .score-cursor { display: none; }
     main { margin: 0; padding: 0; }
     .score-page { margin: 0; border: 0; break-inside: avoid; break-after: page; }
+    .score-wide .score-page > svg { min-width: 0; }
     .score-page:last-child { break-after: auto; }
   }
 </style>
@@ -54,6 +58,7 @@
         <button type="button" data-mode="original" aria-pressed="false" disabled>$original</button>
         $performance_button
         <button type="button" data-mode="midi" aria-pressed="false" disabled>$midi_label</button>
+        $hybrid_button
       </div>
       <input id="position" type="range" min="0" value="0" step="0.01" aria-label="$position_label" disabled>
       <output id="time">0:00.0</output>
@@ -62,7 +67,7 @@
     <p id="status" role="status"></p>
   </div>
 </header>
-<main aria-label="$staff_label">$pages</main>
+<main class="$score_class" aria-label="$staff_label">$pages</main>
 <script type="application/json" id="score-data">$data</script>
 <script>
   const data = JSON.parse(document.querySelector('#score-data').textContent);
@@ -73,12 +78,9 @@
   const bar = document.querySelector('#bar');
   const status = document.querySelector('#status');
   const modeButtons = [...document.querySelectorAll('[data-mode]')];
-  const tracks = Object.fromEntries(Object.entries(data.tracks).map(([mode, track]) => {
-    const audio = new Audio();
-    audio.preload = 'metadata';
-    audio.src = track.url;
-    return [mode, { ...track, audio }];
-  }));
+  const tracks = data.tracks;
+  const audio = new Audio();
+  audio.preload = 'none';
   let mode = tracks.original ? 'original' : tracks.performance ? 'performance' : tracks.midi ? 'midi' : null;
   let active = tracks[mode];
   let activeMeasure = null;
@@ -133,10 +135,10 @@
 
   function update(follow = false) {
     if (!active) return;
-    const seconds = active.audio.currentTime;
-    position = convert(active, seconds, 1);
+    const seconds = audio.readyState >= 1 ? audio.currentTime : convert(active, position, 0);
+    if (audio.readyState >= 1) position = convert(active, seconds, 1);
     slider.value = position;
-    time.value = clock(seconds);
+    time.value = clock(Math.max(0, tracks.original ? convert(tracks.original, position, 0) : seconds));
     const measureIndex = previousIndex(measures, position, measure => measure.q);
     const measure = measures[measureIndex];
     if (measure && measure !== activeMeasure) {
@@ -171,61 +173,62 @@
   function seek(q) {
     if (!active) return;
     const seconds = Math.max(0, convert(active, q, 0));
-    active.audio.currentTime = Math.min(seconds, active.audio.duration || seconds);
+    position = q;
+    if (audio.readyState >= 1) audio.currentTime = Math.min(seconds, audio.duration || seconds);
     update(true);
   }
 
   function animate() {
     update(true);
-    if (!active.audio.paused) frame = requestAnimationFrame(animate);
+    if (!audio.paused) frame = requestAnimationFrame(animate);
   }
 
   function setPlaying() {
-    play.textContent = active.audio.paused ? labels.play : labels.pause;
+    play.textContent = audio.paused ? labels.play : labels.pause;
     cancelAnimationFrame(frame);
-    if (!active.audio.paused) frame = requestAnimationFrame(animate);
+    if (!audio.paused) frame = requestAnimationFrame(animate);
   }
 
   function start() {
-    if (active.audio.ended) seek(0);
-    active.audio.play().catch(error => { status.textContent = labels.playError + ' ' + error.message; });
+    if (audio.error) audio.load();
+    if (audio.ended) seek(0);
+    audio.play().catch(error => { status.textContent = labels.playError + ' ' + error.message; });
   }
 
   function selectMode(next) {
-    if (!tracks[next] || next === mode) return;
-    const previous = active;
-    const q = convert(previous, previous.audio.currentTime, 1);
-    const playing = !previous.audio.paused;
-    previous.audio.pause();
+    if (!tracks[next] || (next === mode && !audio.error)) return;
+    if (audio.readyState >= 1) position = convert(active, audio.currentTime, 1);
+    const resume = !audio.paused;
+    audio.pause();
     mode = next;
     active = tracks[next];
+    audio.src = active.url;
+    audio.load();
     updateControls();
-    seek(q);
-    if (playing) start();
+    if (resume) start();
   }
 
   function updateControls() {
-    for (const button of modeButtons) button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
-    const ready = active && active.audio.readyState >= 1 && !active.audio.error;
-    play.disabled = !ready;
+    for (const button of modeButtons) {
+      button.disabled = !tracks[button.dataset.mode];
+      button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
+    }
+    const ready = active && audio.readyState >= 1 && !audio.error;
+    play.disabled = !active;
     slider.disabled = !ready;
     if (active) setPlaying();
-    status.textContent = !active ? labels.noTracks : active.audio.error ? labels.loadError :
+    status.textContent = !active ? labels.noTracks : audio.error ? labels.loadError :
       !tracks.original ? labels.noOriginal : !tracks.midi ? labels.noMidi : '';
-    status.title = active?.audio.error?.message || '';
+    status.title = audio.error?.message || '';
   }
 
-  for (const [key, track] of Object.entries(tracks)) {
-    track.audio.addEventListener('loadedmetadata', () => {
-      modeButtons.find(button => button.dataset.mode === key).disabled = false;
-      if (track === active) { updateControls(); seek(position); }
-    });
-    for (const event of ['play', 'pause', 'ended']) {
-      track.audio.addEventListener(event, () => { if (track === active) setPlaying(); });
-    }
-    track.audio.addEventListener('seeked', () => { if (track === active) update(true); });
-    track.audio.addEventListener('error', () => { if (track === active) updateControls(); });
-  }
+  audio.addEventListener('loadedmetadata', () => {
+    updateControls();
+    seek(position);
+  });
+  for (const event of ['play', 'pause', 'ended']) audio.addEventListener(event, setPlaying);
+  audio.addEventListener('seeked', () => update(true));
+  audio.addEventListener('error', updateControls);
   measures.forEach((measure, index) => {
     const number = measure.element.dataset.n || index + 1;
     measure.label = number === '0' ? labels.pickup : labels.measure.replace('{number}', number);
@@ -245,13 +248,14 @@
     });
   });
   modeButtons.forEach(button => button.addEventListener('click', () => selectMode(button.dataset.mode)));
-  play.addEventListener('click', () => { if (active.audio.paused) start(); else active.audio.pause(); });
+  play.addEventListener('click', () => { if (audio.paused) start(); else audio.pause(); });
   slider.addEventListener('input', () => seek(Number(slider.value)));
   document.addEventListener('keydown', event => {
     if (event.code !== 'Space' || play.disabled || event.target.closest('button, input, a')) return;
     event.preventDefault();
     play.click();
   });
+  if (active) audio.src = active.url;
   updateControls();
 </script>
 </body>

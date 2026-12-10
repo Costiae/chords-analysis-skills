@@ -73,6 +73,24 @@ def read_track_volumes(path):
     return result
 
 
+def gain_overrides(path, gains):
+    """Convert relative decibel trims to CC7 values on distinct named MIDI tracks."""
+    from mido import MidiFile
+
+    tracks = MidiFile(path, charset="utf-8").tracks
+    result = {}
+    for name, db in gains.items():
+        matches = [track for track in tracks if track.name == name
+                   and any(message.type == "note_on" and message.velocity for message in track)]
+        if len(matches) != 1:
+            raise ValueError(f"Expected one sounding MIDI track named {name!r}")
+        previous = initial_channel_volume(matches[0])
+        previous = 100 if previous is None else previous
+        value = round(10 ** min(math.log10(127), math.log10(previous) + db / 40)) if previous else 0
+        result[name] = {"previous_cc7": previous, "trim_db": db, "cc7": value}
+    return result
+
+
 def with_channel_volume(track, value):
     from mido import Message, MidiTrack
 

@@ -18,6 +18,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import quote
 
 from i18n import add_language_argument, language_for, translator
+from score_layout import engraving_options, reading_document, space_harmony_symbols
 
 
 def relative_url(path, directory):
@@ -81,17 +82,21 @@ def recording_preview(audio, directory, name):
     return audio
 
 
-def midi_preview(midi, target, duration):
+def render_midi_audio(midi_data):
     from importlib.resources import read_binary
 
     import midirenderer
-    import numpy as np
     import soundfile
 
     soundfont = read_binary("pretty_midi", "TimGM6mb.sf2")
-    wave_data = midirenderer.render_wave_from(soundfont, midi.read_bytes())
-    samples, sample_rate = soundfile.read(BytesIO(wave_data), dtype="float32", always_2d=True)
-    length = round((duration + 0.15) * sample_rate)
+    return midirenderer.render_wave_from(soundfont, midi_data)
+
+
+def write_audio_preview(samples, sample_rate, target, duration):
+    import numpy as np
+    import soundfile
+
+    length = round((duration + .15) * sample_rate)
     if length > len(samples):
         samples = np.pad(samples, ((0, length - len(samples)), (0, 0)))
     peak = np.max(np.abs(samples))
@@ -106,6 +111,64 @@ def midi_preview(midi, target, duration):
         fallback = target.with_suffix(".wav")
         wave.replace(fallback)
         return fallback
+
+
+def midi_preview(midi, target, duration):
+    import soundfile
+
+    samples, rate = soundfile.read(BytesIO(render_midi_audio(midi.read_bytes())),
+                                   dtype="float32", always_2d=True)
+    return write_audio_preview(samples, rate, target, duration)
+
+
+def hybrid_vocal_preview(midi, vocal, origin, target, duration):
+    """Keep the performance MIDI accompaniment and substitute the aligned vocal stem."""
+    from math import gcd
+
+    from mido import MidiFile
+    import numpy as np
+    from scipy.signal import resample_poly
+    import soundfile
+
+    from mix_balance import integrated_loudness
+
+    file = MidiFile(midi, charset="utf-8")
+    vocals = [track for track in file.tracks if track.name == "vocals"]
+    if not vocals:
+        raise ValueError("Hybrid preview requires a MIDI vocal track")
+    conductor = [track for track in file.tracks if all(message.is_meta for message in track)]
+    accompaniment = [track for track in file.tracks if track.name != "vocals"]
+
+    def render(tracks):
+        buffer = BytesIO()
+        MidiFile(type=1, ticks_per_beat=file.ticks_per_beat, charset="utf-8", tracks=tracks).save(file=buffer)
+        return render_midi_audio(buffer.getvalue())
+
+    backing, rate = soundfile.read(BytesIO(render(accompaniment)), dtype="float32", always_2d=True)
+    recorded, recorded_rate = soundfile.read(vocal, dtype="float32", always_2d=True)
+    divisor = gcd(rate, recorded_rate)
+    if recorded_rate != rate:
+        recorded = resample_poly(recorded, rate // divisor, recorded_rate // divisor, axis=0)
+    ffmpeg = shutil.which("ffmpeg")
+    original_midi = render([*conductor, *vocals])
+    if ffmpeg:
+        rendered_level = integrated_loudness(ffmpeg, "pipe:0", original_midi)
+        recorded_level = integrated_loudness(ffmpeg, vocal)
+        if min(rendered_level, recorded_level) <= -69:
+            raise ValueError("Hybrid playback needs audible vocal tracks")
+        gain = 10 ** ((rendered_level - recorded_level) / 20)
+    else:
+        voice, _ = soundfile.read(BytesIO(original_midi), dtype="float32", always_2d=True)
+        gain = float(np.sqrt(np.mean(voice ** 2) / max(1e-12, np.mean(recorded ** 2))))
+    start = round(origin * rate)
+    length = max(len(backing), round((duration + .15) * rate))
+    result = np.zeros((length, backing.shape[1]), dtype=np.float32)
+    result[:len(backing)] = backing
+    dst, src = max(0, -start), max(0, start)
+    count = min(length - dst, len(recorded) - src)
+    if count > 0:
+        result[dst:dst + count] += recorded[src:src + count] * gain
+    return write_audio_preview(result, rate, target, duration)
 
 
 def space_pedal_signs(svg):
@@ -143,19 +206,16 @@ PEDAL_RETAKE_ANCHOR = "\u2063\u2063"
 PEDAL_GLYPH_CODE = "E650"
 
 
-def pedal_render_source(musicxml):
+def prepare_pedal_rendering(document):
     """Prepare pedal brackets for the SVG renderer's position pass."""
     from lxml import etree
 
-    if musicxml.suffix.lower() not in (".musicxml", ".xml"):
-        return None, False
-    document = etree.parse(str(musicxml))
     changes = document.findall('.//direction-type/pedal[@type="change"][@line="yes"]')
     starts = document.findall('.//direction-type/pedal[@type="start"][@line="yes"][@sign="yes"]')
     labels = [direction for direction in document.findall(".//direction[@id]")
               if direction.get("id").startswith("damper-start-label-")]
     if not changes and not starts and not labels:
-        return None, False
+        return False
     # Verovio can lose a continuing pedal span when importing a change.
     # Let it place the uninterrupted line and the retake's horizontal anchor.
     for mark in changes:
@@ -167,7 +227,7 @@ def pedal_render_source(musicxml):
         mark.set("sign", "no")
     for label in labels:
         label.getparent().remove(label)
-    return etree.tostring(document, encoding="unicode"), bool(starts or labels)
+    return bool(starts or labels)
 
 
 def load_pedal_glyph(resources, font):
@@ -286,30 +346,40 @@ def draw_pedal_marks(svg, *, pedal_glyph=None):
     return etree.tostring(root, encoding="unicode")
 
 
-def engrave(musicxml, *, pickup=False):
+def engrave(musicxml):
     import verovio
+    from lxml import etree
     from xml.etree.ElementTree import fromstring
 
     toolkit = verovio.toolkit()
-    toolkit.setOptions({"scale": 43, "header": "none", "footer": "none",
-                        "harmDist": 7 if pickup else 1,
-                        "svgAdditionalAttribute": ["measure@n"]})
-    render_source, label_starts = pedal_render_source(musicxml)
-    loaded = toolkit.loadData(render_source) if render_source is not None else toolkit.loadFile(str(musicxml))
+    document = etree.parse(str(musicxml)) if musicxml.suffix.lower() in (".musicxml", ".xml") else None
+    ensemble, keyboard = reading_document(document) if document is not None else (False, False)
+    options = engraving_options(ensemble, keyboard)
+    space_chords = (document is not None and not ensemble and not keyboard
+                    and document.find(".//harmony") is not None)
+    if space_chords:
+        options.update(svgBoundingBoxes=True, pageMarginTop=110)
+    toolkit.setOptions(options)
+    label_starts = prepare_pedal_rendering(document) if document is not None else False
+    loaded = (toolkit.loadData(etree.tostring(document, encoding="unicode"))
+              if document is not None else toolkit.loadFile(str(musicxml)))
     if not loaded or not toolkit.getPageCount():
         raise ValueError(f"Unable to engrave {musicxml.name}")
     pedal_glyph = (load_pedal_glyph(Path(toolkit.getResourcePath()), toolkit.getOptions()["font"])
                    if label_starts else None)
     pages = []
     for page in range(1, toolkit.getPageCount() + 1):
-        svg = draw_pedal_marks(space_pedal_signs(toolkit.renderToSVG(page)), pedal_glyph=pedal_glyph)
+        svg = toolkit.renderToSVG(page)
+        if space_chords:
+            svg = space_harmony_symbols(svg)
+        svg = draw_pedal_marks(space_pedal_signs(svg), pedal_glyph=pedal_glyph)
         root_id = fromstring(svg).attrib["id"]
         # The toolkit reuses the same IDs for the SVG root and glyph definitions.
         pages.append(svg.replace(root_id, f"{root_id}-page-{page}"))
     timing = toolkit.renderToTimemap({"includeMeasures": True})
     if not timing or timing[-1]["qstamp"] <= 0:
         raise ValueError(f"No playable measures in {musicxml.name}")
-    return pages, timing
+    return pages, timing, ensemble
 
 
 def write_pdf(pages, destination, title):
@@ -327,8 +397,10 @@ def write_pdf(pages, destination, title):
     from svglib.svglib import svg2rlg
 
     pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
-    font = "STSong-Light" if not title.isascii() else "Helvetica"
-    caption = title.replace(" · ", " - ")
+    name, _, subtitle = title.partition(" · ")
+    subtitle = subtitle.replace(" · ", " - ")
+    title_font = "Helvetica-Bold" if name.isascii() else "STSong-Light"
+    detail_font = "Helvetica" if subtitle.isascii() else "STSong-Light"
     width, height = A4
     svg_ns = "{http://www.w3.org/2000/svg}"
     registered_fonts = set()
@@ -339,17 +411,17 @@ def write_pdf(pages, destination, title):
         for page_no, svg in enumerate(pages, start=1):
             root = etree.fromstring(svg.encode("utf-8"))
             for style in root.findall(f"{svg_ns}style"):
-                for name, data in re.findall(
+                for family, data in re.findall(
                         r"font-family:\s*'([\w -]+)';\s*src:\s*url\(data:[^,]+,([\w+/=]+)\)",
                         style.text or ""):
-                    if name not in registered_fonts:
+                    if family not in registered_fonts:
                         embedded = OpenTypeFont(BytesIO(b64decode(data)))
                         embedded.flavor = None
                         buffer = BytesIO()
                         embedded.save(buffer)
                         buffer.seek(0)
-                        pdfmetrics.registerFont(TTFont(name, buffer))
-                        registered_fonts.add(name)
+                        pdfmetrics.registerFont(TTFont(family, buffer))
+                        registered_fonts.add(family)
             # The engraver nests the viewBox in a viewport that SVG-to-PDF does not scale.
             inner = root.find(f"{svg_ns}svg")
             if inner is not None:
@@ -360,11 +432,20 @@ def write_pdf(pages, destination, title):
                 root[index:index] = list(inner)
             position_pdf_text(root, svg_ns, registered_fonts)
             drawing = svg2rlg(BytesIO(etree.tostring(root)))
-            scale = min((width - 48) / drawing.width, (height - 76) / drawing.height)
-            pdf.setFont(font, 13 if page_no == 1 else 9)
-            pdf.drawString(30, height - 29, caption)
+            top = 62 if page_no == 1 and subtitle else 48 if page_no == 1 else 34
+            scale = min((width - 52) / drawing.width, (height - top - 28) / drawing.height)
+            if page_no == 1:
+                size = min(21, 21 * (width - 60) / max(1, pdfmetrics.stringWidth(name, title_font, 21)))
+                pdf.setFont(title_font, size)
+                pdf.drawCentredString(width / 2, height - 30, name)
+                if subtitle:
+                    pdf.setFont(detail_font, 10)
+                    pdf.drawCentredString(width / 2, height - 47, subtitle)
+            else:
+                pdf.setFont(title_font, 9)
+                pdf.drawString(29, height - 21, name)
             pdf.saveState()
-            pdf.translate((width - drawing.width * scale) / 2, height - 40 - drawing.height * scale)
+            pdf.translate((width - drawing.width * scale) / 2, height - top - drawing.height * scale)
             pdf.scale(scale, scale)
             renderPDF.draw(drawing, pdf, 0, 0)
             pdf.restoreState()
@@ -408,12 +489,13 @@ def position_pdf_text(root, ns, embedded_fonts):
 
 def export_sheet(musicxml, midi=None, audio=None, audio_start=0.0, title=None,
                  recording_name=None, pdf=True, musescore_bin=None, audio_map=None,
-                 performance_midi=None, performance_start=None, midi_start_q=0, *, lang=None):
+                 performance_midi=None, performance_start=None, midi_start_q=0, *,
+                 vocal_stem=None, lang=None):
     lang = language_for(lang)
     tr = translator(lang)
     title = title or musicxml.stem
     directory = musicxml.parent
-    pages, timing = engrave(musicxml, pickup=bool(midi_start_q))
+    pages, timing, wide = engrave(musicxml)
     end_q = timing[-1]["qstamp"]
     if midi is None:
         midi = musicxml.with_suffix(".mid")
@@ -443,6 +525,14 @@ def export_sheet(musicxml, midi=None, audio=None, audio_start=0.0, title=None,
         preview = midi_preview(performance_midi, target, performance_map[-1][1])
         tracks["performance"] = {"url": relative_url(preview, directory), "map": performance_map}
         links.insert(0, (performance_label, performance_midi))
+        if vocal_stem:
+            target = directory / "audio" / f"{musicxml.stem}.hybrid.mp3"
+            try:
+                preview = hybrid_vocal_preview(performance_midi, vocal_stem, origin, target, performance_map[-1][1])
+            except (ImportError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                print(f"[WARN] Could not make hybrid vocal preview: {exc}", file=sys.stderr)
+            else:
+                tracks["hybrid"] = {"url": relative_url(preview, directory), "map": performance_map}
     if pdf:
         destination = musicxml.with_suffix(".pdf")
         rendered = []
@@ -480,8 +570,11 @@ def export_sheet(musicxml, midi=None, audio=None, audio_start=0.0, title=None,
         downloads=tr("Downloads", "下载"), source_label=tr("Playback source", "播放来源"),
         original=tr("Recording", "原曲"), position_label=tr("Score position", "谱面位置"),
         staff_label=tr("Staff notation", "五线谱"),
+        score_class="score-wide" if wide else "",
         performance_button=('<button type="button" data-mode="performance" aria-pressed="false" '
                             f'disabled>{html.escape(performance_label)}</button>' if performance_midi else ''),
+        hybrid_button=('<button type="button" data-mode="hybrid" aria-pressed="false" disabled>'
+                       + tr("Recorded vocal + MIDI", "原唱 + MIDI") + "</button>") if "hybrid" in tracks else "",
         midi_label=html.escape(notation_label) if performance_midi else "MIDI",
         links=" ".join(f'<a href="{relative_url(path, directory)}">{html.escape(label)}</a>' for label, path in links),
         pages="\n".join(f'<article class="score-page">{svg}</article>' for svg in pages),

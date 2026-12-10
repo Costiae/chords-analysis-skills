@@ -8,7 +8,7 @@ from math import ceil, floor, isfinite
 from statistics import median
 
 QUANT = 4  # subdivisions per quarter note
-NOTE_TICKS = 12  # common integer grid for sixteenths and eighth-note triplets
+NOTE_TICKS = 48  # common grid, including finer percussion subdivisions for rapid retriggers
 PIANO_HAND_SPLIT = 60  # Middle C belongs to the upper staff.
 
 
@@ -211,6 +211,28 @@ def tempo_plan(grid, bar_count):
         quarters = grid.positions[fit_end] - grid.positions[start]
         seconds = grid.db[fit_end] - grid.db[start]
         yield start, round(60 * quarters / seconds, 6)
+
+
+def playback_tempos(grid, bar_count):
+    """Fit shared beat anchors within 40 ms, then export one tempo per segment."""
+    points = grid.recording_timeline(bar_count)
+    anchors = {0, len(points) - 1}
+    pending = [(0, len(points) - 1)]
+    while pending:
+        start, end = pending.pop()
+        if end - start == 1:
+            continue
+        q0, t0 = points[start]
+        q1, t1 = points[end]
+        seconds_per_quarter = (t1 - t0) / (q1 - q0)
+        error, anchor = max((abs(time - (t0 + (quarter - q0) * seconds_per_quarter)), i)
+                            for i, (quarter, time) in enumerate(points[start + 1:end], start + 1))
+        if error > .04:
+            anchors.add(anchor)
+            pending.extend(((start, anchor), (anchor, end)))
+    kept = [points[i] for i in sorted(anchors)]
+    return [(q0, round(1_000_000 * (t1 - t0) / (q1 - q0)))
+            for (q0, t0), (q1, t1) in zip(kept, kept[1:])]
 
 
 def tempo_marks(grid, bar_count):

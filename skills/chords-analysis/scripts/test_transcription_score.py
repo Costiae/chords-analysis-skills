@@ -12,7 +12,7 @@ from xml.etree import ElementTree as ET
 from score_analysis import notation_score
 from performance_midi import check_score_midi, read_performance_notes, write_note_midi
 from score_context import write_score_midi, write_score_xml
-from mix_balance import apply_track_volumes, read_track_volumes, track_volume_map
+from mix_balance import apply_track_volumes, gain_overrides, read_track_volumes, track_volume_map
 from score_sheet import (PEDAL_RETAKE_ANCHOR, draw_pedal_marks, load_pedal_glyph,
                          main as render_sheet, midi_timeline, space_pedal_signs)
 from transcription_score import build_score, main as export_transcription, time_grid
@@ -72,6 +72,33 @@ class TranscriptionScoreTest(unittest.TestCase):
             for before, after in zip(original.tracks, balanced.tracks):
                 self.assertEqual(before, MidiTrack(
                     event for event in after if not (event.type == "control_change" and event.control == 7)))
+            trim = gain_overrides(dest, {"guitar": -7})["guitar"]
+            self.assertEqual(trim["previous_cc7"], levels["guitar"])
+            self.assertAlmostEqual(40 * math.log10(trim["cc7"] / levels["guitar"]), -7, delta=.25)
+            with self.assertRaisesRegex(ValueError, "missing"):
+                gain_overrides(dest, {"missing": -7})
+
+    def test_overlapping_residual_notes_fit_one_staff_and_keep_their_midi_timing(self):
+        from pretty_midi import PrettyMIDI
+
+        spans = [(0, .75, 60), (0, .875, 62), (.125, .875, 64),
+                 (.125, 1, 65), (.25, 1, 67), (.25, 1.125, 69)]
+        document = {"schema": "transcription-v1", "notes": [
+            {"start": start, "end": end, "midi": pitch, "stem": "other"}
+            for start, end, pitch in spans]}
+        timing = {}
+        score = build_score(document, {}, "Residual", timing=timing)
+        with TemporaryDirectory() as tmp:
+            xml = write_score_xml(score, Path(tmp) / "residual.musicxml")
+            midi = xml.with_suffix(".mid")
+            write_note_midi(midi, timing["score_notes"], timing["grid"], {},
+                            score_bars=timing["score_bars"])
+            check_score_midi(xml, midi)
+            xml_parts = ET.parse(xml).findall("part-list/score-part")
+            self.assertEqual([part.findtext("part-name") for part in xml_parts],
+                             ["Demucs other candidate"])
+            track, = PrettyMIDI(str(midi)).instruments
+            self.assertEqual(sorted((note.start, note.end, note.pitch) for note in track.notes), spans)
 
     def test_source_midi_export_shares_the_inferred_rhythm_with_the_lead(self):
         from pretty_midi import PrettyMIDI
@@ -418,9 +445,43 @@ class TranscriptionScoreTest(unittest.TestCase):
             ties = [{tie.get("type") for tie in n.findall("tie")} for n in heads]
             self.assertEqual(ties, [{"start"}, *([{"start", "stop"}] * (len(heads) - 2)), {"stop"}])
 
+    def test_independent_sustain_removes_ties_without_replacing_the_score_midi(self):
+        spans = [(0, 3, 54), (1, 2, 58), (2, 2.5, 57), (2.5, 3, 55), (1, 3, 69)]
+        document = {"schema": "transcription-v1", "layout": "piano", "notes": [
+            {"start": start, "end": end, "midi": pitch, "stem": "mix"}
+            for start, end, pitch in spans]}
+        grid = {"meter": 3, "downbeats": [0, 3, 6]}
+        timing = {}
+        baseline = build_score(document, grid, "Held bass", timing=timing)
+        revised = build_score(document, grid, "Held bass", independent_sustains=True)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            xml = write_score_xml(baseline, root / "baseline.musicxml")
+            engraved = write_score_xml(revised, root / "revised.musicxml")
+            midi = root / "held.mid"
+            write_note_midi(midi, timing["score_notes"], timing["grid"], {}, score_bars=timing["score_bars"])
+            check_score_midi(xml, midi)
+            check_score_midi(engraved, midi)
+            before, after = ET.parse(xml), ET.parse(engraved)
+
+        self.assertEqual(len(after.findall("part")), 1)
+        self.assertEqual(after.findtext("part/measure/attributes/staves"), "2")
+        def held_heads(tree):
+            return [n for n in tree.findall(".//note[pitch]")
+                    if n.findtext("pitch/step") == "F" and n.findtext("pitch/octave") == "3"]
+
+        self.assertEqual(len(held_heads(before)), 4)
+        sustain, = held_heads(after)
+        self.assertEqual(sustain.findtext("staff"), "2")
+        self.assertEqual(sustain.findtext("stem"), "down")
+        self.assertEqual(sustain.findtext("type"), "half")
+        self.assertIsNotNone(sustain.find("dot"))
+        self.assertIsNone(sustain.find("tie"))
+
     def test_musicxml_retains_polyphonic_attacks_and_ties(self):
         notes = [
             {"start": 0.25, "end": 0.5, "midi": 48, "stem": "bass"},
+            {"start": 1, "end": 1.25, "midi": 47, "stem": "piano"},
             {"start": 1.25, "end": 1.75, "midi": 60, "stem": "piano"},
             {"start": 1.25, "end": 1.75, "midi": 64, "stem": "piano"},
             {"start": 1.375, "end": 1.5, "midi": 67, "stem": "piano"},
@@ -431,11 +492,12 @@ class TranscriptionScoreTest(unittest.TestCase):
             "Polyphonic example",
         )
         with TemporaryDirectory() as tmp:
-            path = Path(tmp) / "draft.musicxml"
-            score.write("musicxml", fp=path)
+            path = write_score_xml(score, Path(tmp) / "draft.musicxml")
+            self.assertEqual(len(ET.parse(path).findall("part/measure/attributes/staves")), 1)
             parsed = notation_score(path)
-        bass, piano = parsed["parts"]
-        self.assertEqual((bass["name"], piano["name"]), ("Demucs bass candidate", "Piano candidate"))
+        piano, lower, bass = parsed["parts"]
+        self.assertEqual((piano["name"], lower["name"], bass["name"]), ("Piano", "Piano", "Demucs bass candidate"))
+        self.assertEqual([event["midi"] for event in lower["events"] if event["kind"] == "note"], [[47]])
         self.assertIn({"start_q": "0", "meter": [3, 4]}, piano["markers"])
         events = [event for event in piano["events"] if event["kind"] == "note"]
         self.assertEqual({(e["start_q"], e["duration_q"], tuple(e["midi"]),
@@ -549,6 +611,31 @@ class TranscriptionScoreTest(unittest.TestCase):
         self.assertEqual([position for position, _ in playback], [0, 39, 57])
         self.assertAlmostEqual(playback[1][1], original[39], places=4)
         self.assertAlmostEqual(playback[2][1], original[57], places=4)
+
+    def test_transcription_playback_follows_a_local_slowdown_without_per_note_tempo(self):
+        from bisect import bisect_right
+        from mido import MidiFile
+        from score_grid import playback_tempos
+
+        beats = [0.0]
+        for duration in [.5] * 32 + [.8] * 4 + [.5] * 16:
+            beats.append(beats[-1] + duration)
+        grid = time_grid({"downbeats": beats[::4], "beats": beats}, beats[-1], 120, 4)
+        notes = [{"start": quarter, "end": quarter + .25, "midi": 60, "stem": "mix"}
+                 for quarter, _ in grid.recording_timeline(grid.bars)[:-1]]
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tempo.mid"
+            write_note_midi(path, notes, grid, {}, score_bars=grid.bars)
+            playback, _ = midi_timeline(path, grid.positions[-1])
+            tempos = [message for message in MidiFile(path).tracks[0] if message.type == "set_tempo"]
+        self.assertEqual(len(tempos), len(playback_tempos(grid, grid.bars)))
+        self.assertLess(len(tempos), 8)
+        quarter_positions = [point[0] for point in playback]
+        for quarter, seconds in grid.recording_timeline(grid.bars):
+            slot = min(len(playback) - 2, bisect_right(quarter_positions, quarter) - 1)
+            x0, y0 = playback[slot]
+            x1, y1 = playback[slot + 1]
+            self.assertAlmostEqual(y0 + (quarter - x0) * (y1 - y0) / (x1 - x0), seconds, delta=.041)
 
 
 if __name__ == "__main__":

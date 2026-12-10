@@ -89,6 +89,9 @@ SCRIPTS=skills/chords-analysis/scripts
 
 - 默认的 `auto` 模式使用本地 YAMNet 证据，在原音、四源和六源转写之间选择。可用 `--transcription-profile mix|standard|detailed` 手动指定。`--skip stems` 保留原音用于转写，节拍模型仍可能在内部使用分离。
 - 生成多轨回放 MIDI 时，用 FFmpeg 测量对齐分轨并匹配乐器间的相对响度。已有原时值 MIDI 可配合同一录音的转写和分轨，使用 `transcription_score.py --performance-midi take.mid --balance-stems` 重新校准。`*.mix-balance.json` 记录分轨测量值与各轨音量设置。
+- 用 `transcription_score.py --performance-midi take.mid --track-gain bass=-7` 可按分贝微调指定 MIDI 轨。增益相对于输入 MIDI，调整后的通道音量同时写入原时值与记谱 MIDI。
+- 记谱回放按录音拍点生成少量分段速度。已有原时值 MIDI 可用 `transcription_score.py --shape-cymbals` 从对应鼓轨重算通用镲片力度，加 `--hybrid-vocals` 可在谱面回放里切换到分离原唱与原时值 MIDI 伴奏的混合版本。
+- 可播放谱面和 PDF 优先显示读谱需要的信息。乐队总谱使用缩写、钢琴大谱表和单谱表吉他，钢琴独奏的和声分析标注留在可编辑源谱，功能谱保留旋律、和弦与段落标记。
 - 安装 MuseScore Studio 后加 `--transcription-mscz` 可以导出可编辑工程。需要时用 `--musescore-bin` 或 `MUSESCORE_BIN` 指定程序。用 `--skip pdf` 跳过 PDF。
 - 如需更正小节线或指定混合拍号，可传 `--meter-map meters.json`。`changes` 数组条目示例为 `{"bar":17,"numerator":6,"denominator":8}`。从第 1 小节开始，按小节号递增。可选的 `downbeats` 数组按升序提供录音中的时间（秒）。
 
@@ -103,6 +106,8 @@ SCRIPTS=skills/chords-analysis/scripts
 ```
 
 复核页可循环试听小节、修订音高并保存 JSON，再用 `--edits` 重算。用 `--order` 指定演奏时的反复顺序，用 `--anchors` 提供演奏时间轴与录音的对齐锚点。排版已有乐谱时，`score_sheet.py --audio-start` 可将第一个小节线对齐到录音。传入 `--midi` 会核对谱面和记谱 MIDI 的音高、起止时间。
+
+参照[复杂谱面的出谱与验收规范](skills/chords-analysis/references/engraving.zh-CN.md)复现密集钢琴样例、核对谱面与记谱 MIDI，并检查原曲对照与走带。
 
 单独导出转写时，可用 `--piano-midi` 排版含踏板事件的单钢琴 MIDI，或者用 `--piano-layout` 排版单轨钢琴转写。`--performance-midi` 接受原录音时间轴上的已核对 MIDI。`--review-motifs` 和可重复传入的 `--release-reference` 可补充节奏与结束时值的核对证据。独立导出用 `--no-rhythm-snap`，一键命令用 `--skip rhythm-snap`，可保留检测器的原始时值。复用已有节拍网格时，用 `--struct` 传入 `*.rhythm.struct.json`。重新生成草稿前，请将手工改谱另存为 MusicXML 或保存到 MSCZ 工程。
 
