@@ -84,6 +84,40 @@ def parse_label(label: str):
     return label, "maj"
 
 
+def chord_identity(label):
+    """Comparable root and triad, even across engines with different vocabularies."""
+    root, quality = parse_label(label)
+    if root is None:
+        return None, None
+    quality = canonical_quality(quality)
+    intervals = QUALITY_INTERVALS.get(quality)
+    return pc_index(root), tuple(intervals[:3]) if intervals else quality
+
+
+def ensemble_evidence(ensemble):
+    """Recompute interval agreement from votes, including previously saved analyses."""
+    engines = ensemble["engines"]
+    intervals = []
+    compared = root_conflict = core_conflict = 0.0
+    for interval in ensemble["intervals"]:
+        duration = interval["end"] - interval["start"]
+        votes = [chord_identity(interval[name]) for name in engines]
+        root_agree = all(root == votes[0][0] for root, _ in votes)
+        agree = all(vote == votes[0] for vote in votes)
+        intervals.append({**interval, "root_agree": root_agree, "agree": agree})
+        compared += duration
+        root_conflict += 0.0 if root_agree else duration
+        core_conflict += 0.0 if agree else duration
+
+    return {"engines": engines, "intervals": intervals,
+            "agreement": round(1 - core_conflict / compared, 3) if compared else 0.0,
+            "root_agreement": round(1 - root_conflict / compared, 3) if compared else 0.0,
+            "compared_seconds": round(compared, 3),
+            "root_conflict_seconds": round(root_conflict, 3),
+            "quality_conflict_seconds": round(core_conflict - root_conflict, 3),
+            "conflict_seconds": round(core_conflict, 3)}
+
+
 def label_pitch_classes(label: str, use_flats=False):
     root, qual = parse_label(label)
     if root is None:

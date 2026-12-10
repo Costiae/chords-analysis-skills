@@ -18,7 +18,7 @@
     "ensemble": {                            # 仅多引擎模式
        "engines": ["madmom-dcchord","madmom-cnn"],
        "agreement": 0.83,                    # 加权时长一致率
-       "intervals": [ {"start","end","agree":bool,
+       "intervals": [ {"start","end","root_agree":bool,"agree":bool,
                        "<engineA>": "C:maj", "<engineB>": "A:min"}, ... ]
     }
   }
@@ -28,6 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import engines as ENG
+from harmony import ensemble_evidence
 from separation import source_id
 
 AUDIO_EXT = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aiff", ".aif", ".wma"}
@@ -50,35 +51,8 @@ def run_engine(audio: Path, name: str, detect):
         return None
 
 
-CORE_QUALITY = {
-    "maj": "maj", "maj7": "maj", "6": "maj", "7": "maj",
-    "sus2": "sus", "sus4": "sus",
-    "min": "min", "min7": "min", "min6": "min",
-    "dim": "dim", "hdim7": "dim", "dim7": "dim",
-    "aug": "aug",
-}
-
-
-def quality_compatible(a: str, b: str) -> bool:
-    """跨词汇表的"实质一致"判定:根音相同且三和弦核心一致。
-
-    大词汇引擎(VTC/BTC)会给 maj7 / 7 / sus,小词汇引擎只给 maj/min;
-    不能因为扩展音不同就判为冲突,否则 ensemble 一致率被系统性低估。"""
-    if a == b:
-        return True
-    ra, qa = (a.split(":", 1) + [""])[:2]
-    rb, qb = (b.split(":", 1) + [""])[:2]
-    if ra != rb:
-        return False
-    ca, cb = CORE_QUALITY.get(qa, qa), CORE_QUALITY.get(qb, qb)
-    # maj/min 混淆(最常见的引擎差异)不计为冲突
-    if {ca, cb} <= {"maj", "min"}:
-        return True
-    return ca == cb
-
-
 def build_ensemble_intervals(results: dict):
-    """合并多引擎区间到统一时间轴,标注每段是否全票一致。"""
+    """合并多引擎区间到统一时间轴，保留每个边界间的各引擎投票。"""
     events = sorted({c["start"] for r in results.values() for c in r} |
                     {c["end"] for r in results.values() for c in r})
 
@@ -91,24 +65,15 @@ def build_ensemble_intervals(results: dict):
         return max(weights, key=weights.get) if weights else "N"
 
     names = list(results)
-    intervals, agree_dur, total_dur = [], 0.0, 0.0
-    for s, e in zip(events, events[1:]):
-        if e - s < 0.05:
-            continue
-        votes = {n: dominant(results[n], s, e) for n in names}
-        ok = all(quality_compatible(votes[names[0]], v) for v in votes.values())
-        intervals.append({"start": round(s, 3), "end": round(e, 3),
-                          "agree": ok, **votes})
-        total_dur += e - s
-        if ok:
-            agree_dur += e - s
-    return intervals, round(agree_dur / total_dur, 3) if total_dur else 0.0
+    intervals = [{"start": s, "end": e, **{n: dominant(results[n], s, e) for n in names}}
+                 for s, e in zip(events, events[1:])]
+    return ensemble_evidence({"engines": names, "intervals": intervals})
 
 
 def audio_duration(audio: Path):
     try:
         import librosa
-        return round(float(librosa.get_duration(path=str(audio))), 2)
+        return round(float(librosa.get_duration(path=str(audio))), 3)
     except Exception:
         return None
 
@@ -159,19 +124,19 @@ def process(audio: Path, outdir: Path, engine_arg: str):
         print(f"[{orig_stem}] primary engine {chosen[0][0]} unavailable, "
               f"using {primary_name}", flush=True)
 
+    dur = audio_duration(audio)
+    if dur:
+        for name, rows in results.items():
+            results[name] = [{**c, "end": min(dur, c["end"])} for c in rows if c["start"] < dur]
     result = results[primary_name]
+    if dur and result:
+        result[-1]["end"] = dur
     ensemble = None
     if len(results) >= 2:
-        intervals, agreement = build_ensemble_intervals(results)
-        ensemble = {"engines": list(results), "agreement": agreement,
-                    "intervals": intervals}
-        print(f"[{audio.name}] ensemble agreement: {agreement:.1%} "
-              f"({sum(1 for i in intervals if not i['agree'])} conflict intervals)",
+        ensemble = build_ensemble_intervals(results)
+        print(f"[{audio.name}] ensemble agreement: root {ensemble['root_agreement']:.1%}, "
+              f"core {ensemble['agreement']:.1%} ({ensemble['conflict_seconds']:.1f}s conflict)",
               flush=True)
-
-    dur = audio_duration(audio)
-    if dur and result and result[-1]["end"] < dur:
-        result[-1]["end"] = dur
 
     doc = {
         "schema": "chords-raw-v1",

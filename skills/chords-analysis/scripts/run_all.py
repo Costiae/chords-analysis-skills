@@ -118,6 +118,8 @@ def main():
                     help="逗号分隔,可含 stems/transcribe/rhythm-snap/transcription-score/quality/map/keys/materials/score/pdf/review/player/bundle")
     ap.add_argument("--extended-harmony", action="store_true",
                     help="即使 BTC 生效也跑 01d 的扩展语汇(9/11/13/变化音)")
+    ap.add_argument("--harmony-review", action="store_true",
+                    help="用原录音复核整曲和弦并生成独立的试听稿")
     ap.add_argument("--transcription-profile", choices=["auto", "mix", "standard", "detailed"], default="auto",
                     help="auto 按配器选择 (默认)；mix 转写原音；standard 四源；detailed 六源")
     ap.add_argument("--transcription-mscz", action="store_true",
@@ -285,6 +287,15 @@ def main():
             if "review" not in skip:
                 player.append("--include-review")
             layers["player"] = run("11_player (audio-following score)", player)
+        if args.harmony_review and layers.get("format"):
+            review_dir = Path(args.outdir) / f"{stem}.harmony-review"
+            # Each release is immutable. A repeated analysis starts a separate review.
+            suffix = 2
+            while review_dir.exists():
+                review_dir = Path(args.outdir) / f"{stem}.harmony-review-{suffix}"
+                suffix += 1
+            layers["harmony_review"] = run("whole-track harmony review", [
+                str(SCRIPTS / "review_publish.py"), str(chords_path), str(review_dir), "--auto"])
 
         summary.append((audio.name, engine, layers))
 

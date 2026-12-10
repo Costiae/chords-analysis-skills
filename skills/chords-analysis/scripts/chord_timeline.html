@@ -1,0 +1,299 @@
+<style>
+.editor-shell { padding:10px 14px; background:#edf2f6; border-bottom:1px solid #c8d4dc; font-size:13px }
+.editor-row { display:flex; flex-wrap:wrap; align-items:center; gap:7px 10px }
+.editor-row + .editor-row { margin-top:8px }
+.editor-row input { font:inherit; border:1px solid #aabcc9; border-radius:5px; padding:6px; width:6rem }
+.editor-row input[type=checkbox] { width:auto }
+.editor-row button { padding:4px 9px }
+.editor-row button:disabled { opacity:.5; cursor:default }
+.editor-status { min-height:1.5em; margin:6px 0 0; color:#314c60 }
+#chord-lane { height:56px; position:relative; background:#e0e8ed; border-bottom:1px solid #b7c8d3 }
+.chord-clip { position:absolute; top:8px; height:39px; background:#3c6b88;
+  color:white; border:1px solid #527086; border-radius:5px; box-sizing:border-box; min-width:1px; overflow:hidden }
+.chord-clip.rest { background:#657783 }
+.chord-clip.playing { background:#235579 }
+.chord-clip.selected { background:#174360; outline:2px solid #ffbf57; z-index:1 }
+.chord-clip .clip-pick { display:block; min-width:0; min-height:0; width:100%; height:100%; text-align:left;
+  color:inherit; background:transparent; border:0; padding:2px 6px; overflow:hidden; white-space:nowrap }
+.chord-clip .edge { position:absolute; right:0; top:0; width:min(7px,35%); min-width:0; height:100%;
+  cursor:ew-resize; touch-action:none; border:0; border-radius:0; background:#fff5 }
+#editor-playhead { position:absolute; top:0; bottom:0; width:2px; background:#b60121; z-index:2; pointer-events:none }
+</style>
+<script>
+(function () {
+    const template = document.getElementById("chord-edit-data");
+    if (!template) return;
+    const config = JSON.parse(template.textContent);
+    const zh = document.documentElement.lang === "zh-CN";
+    const tr = (en, cn) => zh ? cn : en;
+    const lane = document.getElementById("chord-lane");
+    const shell = document.getElementById("editor-shell");
+    const open = document.getElementById("open-editor");
+    const status = document.getElementById("editor-status");
+    const input = document.getElementById("edit-label");
+    const start = document.getElementById("edit-start");
+    const end = document.getElementById("edit-end");
+    const snap = document.getElementById("edit-snap");
+    const loop = document.getElementById("edit-loop");
+    const save = document.getElementById("edit-save");
+    const back = document.getElementById("edit-undo");
+    const forward = document.getElementById("edit-redo");
+    const original = JSON.stringify(config.segments);
+    const storageKey = "chord-timeline:" + config.baseline_sha256;
+    const duration = config.segments[config.segments.length - 1][1];
+    let clips = config.segments, selection = 0, active = null, cursor = null;
+    const undo = [], redo = [];
+    function feedback(message) { status.textContent = message; }
+    try {
+        const stored = JSON.parse(localStorage.getItem(storageKey));
+        if (stored && stored.segments.length) clips = stored.segments;
+    } catch (_) { /* File previews can disable local storage. */ }
+
+    function payload() {
+        return {schema:"chord-timeline-edit-v1", baseline_sha256:config.baseline_sha256,
+                source_sha256:config.source_sha256, segments:clips};
+    }
+    function clock(ms) { return (ms / 1000).toFixed(3); }
+    function label(value) {
+        const normalized = value.trim().replaceAll("♭", "b").replaceAll("♯", "#");
+        if (normalized === "N") return normalized;
+        const match = /^([A-G][b#]?)(?::([^/]+(?:\/9)?))?(?:\/([A-G][b#]?))?$/.exec(normalized);
+        if (!match) return null;
+        const quality = config.aliases[match[2]] || match[2] || "maj";
+        if (!config.qualities.includes(quality) || !config.pitch_names.includes(match[1])
+            || (match[3] && !config.pitch_names.includes(match[3]))) return null;
+        return match[1] + ":" + quality + (match[3] ? "/" + match[3] : "");
+    }
+    function remember() {
+        try { localStorage.setItem(storageKey, JSON.stringify(payload())); } catch (_) {}
+    }
+    function refresh() {
+        const clip = clips[selection];
+        input.value = clip[2];
+        start.value = clock(clip[0]);
+        end.value = clock(clip[1]);
+        start.disabled = selection === 0;
+        end.disabled = selection === clips.length - 1;
+        back.disabled = !undo.length;
+        forward.disabled = !redo.length;
+        const changed = JSON.stringify(clips) !== original;
+        save.disabled = !changed;
+        document.getElementById("edit-download").disabled = !changed;
+        document.getElementById("edit-merge").disabled = selection >= clips.length - 1;
+    }
+    function render() {
+        const nodes = clips.map((clip, i) => {
+            const block = document.createElement("div");
+            block.className = "chord-clip" + (clip[2] === "N" ? " rest" : "") + (i === selection ? " selected" : "");
+            block.style.left = LEFT + clip[0] * PX / 1000 + "px";
+            block.style.width = (clip[1] - clip[0]) * PX / 1000 + "px";
+            const pick = document.createElement("button");
+            pick.type = "button";
+            pick.className = "clip-pick";
+            pick.textContent = clip[2] === "N" ? tr("No chord", "无和弦") : clip[2];
+            pick.title = pick.textContent + " · " + clock(clip[0]) + "–" + clock(clip[1]) + " s";
+            pick.setAttribute("aria-label", pick.title);
+            pick.setAttribute("aria-pressed", i === selection);
+            pick.onclick = () => {
+                select(i);
+                seekTo(clip[0]);
+            };
+            pick.ondblclick = () => { input.focus(); input.select(); };
+            block.append(pick);
+            if (i + 1 < clips.length) {
+                const edge = document.createElement("span");
+                edge.className = "edge";
+                edge.title = tr("Drag boundary", "拖动分界");
+                edge.addEventListener("pointerdown", ev => dragEdge(ev, i, block, edge));
+                block.append(edge);
+            }
+            return block;
+        });
+        cursor = document.createElement("div");
+        cursor.id = "editor-playhead";
+        lane.replaceChildren(...nodes, cursor);
+        active = null;
+        refresh();
+        updateClock(au.currentTime);
+    }
+    function select(index) {
+        if (selection !== index) {
+            for (const i of [selection, index]) {
+                lane.children[i].classList.toggle("selected", i === index);
+                lane.children[i].firstElementChild.setAttribute("aria-pressed", i === index);
+            }
+            selection = index;
+            refresh();
+        }
+    }
+    function updateClock(seconds) {
+        if (lane.hidden || !cursor) return;
+        const time = seconds * 1000;
+        if (loop.checked && !au.paused && time >= clips[selection][1]) {
+            au.currentTime = clips[selection][0] / 1000;
+            return;
+        }
+        cursor.style.left = LEFT + seconds * PX + "px";
+        if (active !== null && clips[active][0] <= time && time < clips[active][1]) return;
+        if (active !== null) lane.children[active].classList.remove("playing");
+        const index = clips.findIndex(c => c[0] <= time && time < c[1]);
+        active = index < 0 ? null : index;
+        if (active !== null) lane.children[active].classList.add("playing");
+    }
+    function seekTo(ms) {
+        au.currentTime = ms / 1000;
+        if (!playing) frame();
+    }
+    function change(next, index) {
+        if (JSON.stringify(next) === JSON.stringify(clips)) return;
+        undo.push({clips, selection});
+        if (undo.length > 100) undo.shift();
+        redo.length = 0;
+        clips = next;
+        selection = index;
+        feedback(tr("Draft edited", "草稿已修改"));
+        render();
+        remember();
+    }
+    function step(from, to) {
+        if (!from.length) return;
+        to.push({clips, selection});
+        ({clips, selection} = from.pop());
+        render();
+        remember();
+    }
+    const clone = () => clips.map(clip => clip.slice());
+    function candidate(ms) {
+        let nearest = Math.round(ms), distance = Infinity;
+        if (snap.checked) for (const beat of config.beats) {
+            if (Math.abs(beat - ms) >= distance) continue;
+            nearest = beat; distance = Math.abs(beat - ms);
+        }
+        return nearest;
+    }
+    function dragEdge(ev, i, block, edge) {
+        if (ev.button !== 0) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        select(i);
+        const left = clips[i][0], initial = clips[i][1], right = clips[i+1][1];
+        let position = initial;
+        edge.setPointerCapture(ev.pointerId);
+        edge.onpointermove = e => {
+            const raw = (e.clientX - lane.getBoundingClientRect().left - LEFT) * 1000 / PX;
+            position = Math.min(right - 1, Math.max(left + 1, candidate(raw)));
+            const nextBlock = block.nextElementSibling;
+            block.style.width = (position - left) * PX / 1000 + "px";
+            nextBlock.style.left = LEFT + position * PX / 1000 + "px";
+            nextBlock.style.width = (right - position) * PX / 1000 + "px";
+            end.value = clock(position);
+        };
+        edge.onpointercancel = () => render();
+        edge.onpointerup = e => {
+            if (edge.hasPointerCapture(e.pointerId)) edge.releasePointerCapture(e.pointerId);
+            const next = clone();
+            next[i][1] = next[i+1][0] = position;
+            if (position === initial) render();
+            else change(next, i);
+        };
+    }
+    function split() {
+        const i = selection;
+        const [left, right, symbol] = clips[i];
+        const cut = candidate(au.currentTime * 1000);
+        if (cut <= left || cut >= right) {
+            feedback(tr("Put the playhead inside the selected clip.", "请把播放头移到选中片段内。"));
+            return;
+        }
+        const next = clone();
+        next.splice(i, 1, [left,cut,symbol], [cut,right,symbol]);
+        change(next, i+1);
+    }
+
+    document.getElementById("edit-fields").onsubmit = ev => {
+        ev.preventDefault();
+        const symbol = label(input.value);
+        const i = selection;
+        const a = Math.round(Number(start.value) * 1000), b = Math.round(Number(end.value) * 1000);
+        const limitA = i ? clips[i-1][0] : -1, limitB = i+1 < clips.length ? clips[i+1][1] : duration+1;
+        if ((!symbol && input.value !== clips[i][2]) || !start.value || !end.value
+            || !(limitA < a && a < b && b < limitB) || (!i && a !== 0) || (i+1 === clips.length && b !== duration)) {
+            feedback(tr("Check the symbol and boundaries. Example: Bb:maj/D or N.",
+                        "请检查和弦与边界。和弦示例 Bb:maj/D，无和弦用 N。"));
+            return;
+        }
+        const next = clone();
+        next[i] = [a,b,symbol || clips[i][2]];
+        if (i) next[i-1][1] = a;
+        if (i+1 < next.length) next[i+1][0] = b;
+        change(next,i);
+    };
+    document.getElementById("edit-split").onclick = split;
+    document.getElementById("edit-merge").onclick = () => {
+        if (selection+1 >= clips.length) return;
+        const next = clone();
+        next[selection][1] = next[selection+1][1];
+        next.splice(selection+1,1);
+        change(next,selection);
+    };
+    back.onclick = () => step(undo,redo);
+    forward.onclick = () => step(redo,undo);
+    loop.onchange = () => { if (loop.checked) seekTo(clips[selection][0]); };
+    document.getElementById("edit-download").onclick = () => {
+        const link = document.createElement("a");
+        const url = URL.createObjectURL(new Blob([JSON.stringify(payload(), null, 2)], {type:"application/json"}));
+        link.href = url;
+        link.download = "chord-timeline-edit.json";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 3000);
+        feedback(tr("Saved edit file.", "已导出修订文件。"));
+    };
+    save.hidden = !(location.protocol === "http:" && location.hostname === "127.0.0.1");
+    save.onclick = async () => {
+        save.disabled = true;
+        feedback(tr("Rebuilding the original analysis…", "正在重建原分析…"));
+        try {
+            const response = await fetch("/save-chord-edits", {method:"POST",
+                headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload())});
+            const result = await response.json();
+            if (!response.ok) throw Error(result.error);
+            try { localStorage.removeItem(storageKey); } catch (_) {}
+            location.replace(location.pathname + "?edit=1&t=" + au.currentTime.toFixed(3) + "&saved=" + Date.now());
+        } catch (error) {
+            feedback(error.message);
+            save.disabled = false;
+        }
+    };
+    open.onclick = () => {
+        const show = shell.hidden;
+        open.setAttribute("aria-expanded", show);
+        shell.hidden = lane.hidden = !show;
+        wrap.classList.toggle("editing", show);
+        if (show) {
+            if (!undo.length && !selection) {
+                const index = clips.findIndex(c => c[0] <= au.currentTime*1000 && au.currentTime*1000 < c[1]);
+                if (index >= 0) selection = index;
+            }
+            render();
+        }
+    };
+    document.addEventListener("keydown", ev => {
+        if (lane.hidden || ev.target.closest("input,select,textarea,[contenteditable]")) return;
+        const cmd = ev.metaKey || ev.ctrlKey;
+        if (cmd && ev.key.toLowerCase() === "z") {
+            ev.preventDefault();
+            if (ev.shiftKey) step(redo,undo); else step(undo,redo);
+        } else if (!cmd && !ev.altKey && ev.key.toLowerCase() === "s") split();
+    });
+    window.chordEditorClock = updateClock;
+    const query = new URLSearchParams(location.search);
+    if (query.get("edit") === "1" || config.edit_at != null) {
+        const at = Number(query.get("t") ?? config.edit_at) * 1000;
+        if (isFinite(at) && at > 0) {
+            const index = clips.findIndex(c => c[0] <= at && at < c[1]);
+            if (index >= 0) selection = index;
+        }
+        open.click();
+    }
+})();
+</script>

@@ -498,7 +498,7 @@ def process(chords_path: Path, voices_path: Optional[Path], outdir: Path, thresh
     if not json_only:
         (outdir / f"{name}.materials.md").write_text(
             build_md(song, segs, groups, pcs, lang=lang), encoding="utf-8")
-    payload = {"schema": "materials-v1", "threshold": threshold,
+    payload = {"schema": "materials-v1", "source_sha256": song.get("source_sha256"), "threshold": threshold,
                "segments": segs,
                "materials": [{"id": g["id"], "members": g["members"]} for g in groups],
                "pre_chorus_candidates": pcs}

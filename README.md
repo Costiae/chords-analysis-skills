@@ -74,7 +74,7 @@ Omit the optional JSON arguments if those layers are unavailable. Each renderer 
 
 | Open | To review |
 | --- | --- |
-| `index.html` | Reports, playback, scores, and supporting files for each track |
+| `index.html` | Switch tracks and open the timeline, score, report, review, or chord editor in one place. Downloads and diagnostics are under More outputs. |
 | `*.analysis.md` | Meter and modulation candidates, measure-level harmony, Roman numerals, recurring progressions, local-key coverage, and section material |
 | `*.chords.json` / `*.lab` | Canonical [chords-v1 data](skills/chords-analysis/references/schema.md) and MIREX time-aligned chord labels |
 | `*.instrumentation.json` / `*.voices.json` | Instrument-family evidence, separation route, and aligned melody and bass candidates |
@@ -83,9 +83,13 @@ Omit the optional JSON arguments if those layers are unavailable. Each renderer 
 | `*.lead.musicxml` / `*.score.musicxml` / `*.transcribed.musicxml` | Editable lead sheet, harmony review score, and note transcription draft, with MIDI and printable PDF when available |
 | `*.score-analysis.json` / `*.composition.json` / `*.score-review.html` | Score events, classical/jazz/modern harmony observations, and a measure-by-measure review |
 
-The pipeline uses BTC-170 with madmom CNN+CRF when BTC weights are available, and two madmom engines as the fallback. Use engine agreement and conflict markers to locate disputed chord spans. Check sevenths, extensions, instrument assignments, and dense passages against the audio. The harmony staff in the analysis score is generated from chord symbols.
+The pipeline uses BTC-170 with madmom CNN+CRF when BTC weights are available, and two madmom engines as the fallback. Root and triad agreement are weighted by duration. For example, `C:maj7` and `C:maj` agree on the triad. Use engine votes and `conflict_share` to locate disagreements. Check sevenths, extensions, instrument assignments, and dense passages against the audio. The harmony staff in the analysis score is generated from chord symbols.
 
 ## Transcription and score review
+
+Open **Review** in the bundle to inspect disagreements between measured vocal pitch and transcription, note-derived chord alternatives, and possible 4→3 melodic motion. Select a timestamp to seek in the recording.
+
+Use `cross_verify.py track.chords.json START END --voice-check --pitches 59 60` to inspect the vocal stem and probe the original mix. Add `--align-repeats` to compare root, quality, and bass in aligned occurrences after accounting for transposition.
 
 - The default `auto` profile uses local YAMNet evidence to select original-audio, four-source, or six-source transcription. Override it with `--transcription-profile mix|standard|detailed`. Use `--skip stems` to keep the original mix for transcription. The beat model may still use internal separation.
 - Add `--reduce-accompaniment-bleed` with detailed separation to compare the original guitar and piano stems with their spill-reduced versions. Use `--adtof-bin PATH` or `ADTOF_BIN` to include five-class drum candidates and a separate `*.drums.midi` on the recording timeline.
@@ -126,6 +130,16 @@ For chord regression, `05_eval.py` can compare with a reference MIREX `.lab`. Co
 ```
 
 For measured transcription accuracy on recordings, supply independent note or drum annotations to `transcription_eval.py`. Its `transcription-benchmark-v1` manifest lists clip audio, reference annotations, and optional existing predictions. The optional ADTOF and MT3-Infer runners use a separate Python 3.12 environment with [requirements-transcription.txt](skills/chords-analysis/requirements-transcription.txt).
+
+## Editing chords on the original timeline
+
+Open the audio-following player and choose **Edit chords**. Select a clip to audition it, drag its right edge, split at the playhead, merge with the next clip, or undo and redo draft changes. Chord labels use the analysis vocabulary, such as `Bb:maj/D`, `G:7`, and `N`.
+
+```bash
+.venv39/bin/python skills/chords-analysis/scripts/timeline_edits.py "out/track.chords.json" --serve
+```
+
+Open the local URL printed by the command and choose **Save to analysis** to rebuild the report, LAB, chord scores, and player in the original directory. You can also export a patch and use `--apply chord-timeline-edit.json`. Publication retains a backup in `.chord-history/`. Use `--restore-previous` to bring the preceding chord timeline back as a new revision. Rerunning the same recording retains the published manual chord timeline.
 
 ## Models and reference
 

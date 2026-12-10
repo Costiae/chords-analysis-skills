@@ -234,7 +234,7 @@ def build_score(doc, voices, materials, struct=None, with_harmony=True, stats=No
     st = struct or doc.get("structure") or {}
     song = doc.get("song") or {}
     chords = [c for c in (doc.get("chords") or []) if c["label"] != "N"]
-    if not chords:
+    if not doc.get("chords"):
         return None
     end_time = max(c["end"] for c in doc["chords"])
     downbeats = st.get("downbeats")

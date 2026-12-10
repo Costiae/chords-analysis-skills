@@ -28,6 +28,7 @@ review 页是"横向总览 + 人工核对";这一页是**跟随播放的谱面**
   python 11_player.py out/<name>.chords.json --outdir out [--px 70]
 """
 import argparse
+import base64
 import html
 import json
 import os
@@ -61,6 +62,77 @@ FLAT_MINOR_PCS = {2, 7, 0, 5, 10, 3, 8}
 
 def esc(s):
     return html.escape(str(s), quote=True)
+
+
+def score_review(chords_path, doc, voices, playable, tr):
+    from score_evidence import (chord_components, step_motion, symbolic_candidates,
+                                transcription_for, voice_check)
+
+    digest = doc.get("song", {}).get("source_sha256")
+    trans = transcription_for(chords_path, digest)
+    if not trans:
+        return ""
+
+    def position(t):
+        label = f"{int(t // 60)}:{t % 60:06.3f}"
+        return (f'<button type="button" data-evidence-time="{t:.3f}">{label}</button>'
+                if playable else label)
+
+    def pitch(midi):
+        return f"{SHARP[midi % 12]}{midi // 12 - 1}"
+
+    def row(t, b, label, evidence):
+        cells = "".join(f"<td>{esc(v)}</td>" for v in (f"{b:.3f} s", label, evidence))
+        return f"<tr><td>{position(t)}</td>{cells}</tr>"
+
+    def group(title, rows, *, is_open=False):
+        if not rows:
+            return ""
+        heads = [tr("Jump to", "跳到原曲"), tr("End", "结束"), tr("Source", "对照项"), tr("Evidence", "证据")]
+        columns = "".join(f"<th scope=\"col\">{txt}</th>" for txt in heads)
+        return (f'<details{" open" if is_open else ""}><summary>{title} · {len(rows)}</summary>'
+                f'<div class="evidence-table"><table><thead><tr>{columns}</tr></thead>'
+                f'<tbody>{"".join(rows)}</tbody></table></div></details>')
+
+    voice_rows = []
+    for item in voice_check(chords_path, trans)["rows"]:
+        written = ", ".join(pitch(m) for m in item["written_midi"]) or tr("no matching event", "该窗无对应事件")
+        heard = pitch(item["midi"])
+        voice_rows.append(row(item["start"], item["end"], tr("Vocal", "人声"),
+                              tr(f"Measured {heard} · transcription {written}", f"测得 {heard} · 转写 {written}")))
+
+    # Compare within the same interval. Candidate ranks never change the audio timeline.
+    harmony_rows = []
+    chords = doc["chords"]
+    notes = sorted(trans["notes"], key=lambda n: n["start"])
+    active, cursor = [], 0
+    for chord in chords:
+        start, end, label = chord["start"], chord["end"], chord["label"]
+        active = [n for n in active if n["end"] > start]
+        while cursor < len(notes) and notes[cursor]["start"] < end:
+            if notes[cursor]["end"] > start:
+                active.append(notes[cursor])
+            cursor += 1
+        peers = symbolic_candidates(active, start, end)
+        if peers and chord_components(peers[0]["label"]) != chord_components(label):
+            harmony_rows.append(row(start, end, label, " / ".join(p["label"] for p in peers)))
+
+    melody = voices.get("melody", {}).get("notes", []) if voices.get("source_sha256") == digest else []
+    motion_rows = [row(c["start"], c["resolution"], c["label"],
+                       " → ".join(map(pitch, c["midi"])) + " · " + tr("4→3 motion", "四度走向三度"))
+                   for c in step_motion(melody, chords, 0., float("inf")) if c["kind"] == "four_to_three"]
+    contents = [
+        group(tr("Vocal gaps and pitch conflicts", "人声漏音与音高冲突"), voice_rows, is_open=True),
+        group(tr("Chords suggested by the transcribed notes", "转写音符给出的和弦备选"), harmony_rows),
+        group(tr("Possible 4→3 voice motion", "同声部四度走向三度的候选"), motion_rows),
+    ]
+    if not any(contents):
+        return ""
+    title = tr("Recording and score cross-check", "原曲与谱面交叉核对")
+    hint = tr("Voice measurements, note-derived chord candidates, and voice motion for review.",
+              "测量与转写出现分歧时可跳到原曲。和弦备选来自当前转写，四度走向三度仍需检查其准备与低音。")
+    return ('<details class="review evidence" id="score-evidence">'
+            f'<summary>{title}</summary><p>{hint}</p>{"".join(contents)}</details>')
 
 
 def parse_key(ks):
@@ -195,7 +267,8 @@ def ensure_preview(src: Path, outdir: Path, name: str):
 
 
 def build_page(doc, voices, materials, struct, audio_rel, px, localkeys=None,
-               review_html=None, review_css="", *, lang=None):
+               review_html=None, review_css="", *, lang=None, baseline_sha256=None, edit_at=None,
+               evidence_html=""):
     lang = language_for(lang)
     tr = translator(lang)
     song = doc.get("song") or {}
@@ -208,7 +281,7 @@ def build_page(doc, voices, materials, struct, audio_rel, px, localkeys=None,
         downbeats = []
     if isinstance(beats, int):
         beats = []
-    duration = float(song.get("duration_sec") or max(c["end"] for c in chords))
+    duration = float(song.get("duration_sec") or max((c["end"] for c in doc.get("chords", [])), default=0))
     width = LEFT + duration * px + 80
 
     melody = ((voices.get("melody") or {}).get("notes") or [])
@@ -374,7 +447,7 @@ def build_page(doc, voices, materials, struct, audio_rel, px, localkeys=None,
         if w < 30:
             continue
         cur = " cur" if c.get("confidence") == "conflict" else ""
-        add(f'<g class="ch{cur}" data-s="{a:.3f}"><text x="{x(a)+2:.1f}" y="{CHORD_Y}" '
+        add(f'<g class="ch{cur}" data-s="{a:.3f}" data-e="{b:.3f}"><text x="{x(a)+2:.1f}" y="{CHORD_Y}" '
             f'fill="#01579b" font-weight="600">{esc(c["label"])}</text>'
             f'<title>{esc(c["label"])} {a:.1f}s {tr("bar", "小节")} {c.get("bar") or "-"}</title></g>')
 
@@ -427,6 +500,42 @@ def build_page(doc, voices, materials, struct, audio_rel, px, localkeys=None,
     review_panel = "" if review_html is None else (
         f'<details class="review"><summary>{review_label}</summary>{review_html}</details>'
     )
+    editor_button = editor = editor_lane = editor_code = ""
+    if baseline_sha256 and song.get("source_sha256") and doc.get("chords") and duration > 0:
+        from timeline_edits import editor_segments
+        from harmony import PC_FLAT, PC_SHARP, QUALITY_ALIASES, QUALITY_INTERVALS
+
+        strings = json.dumps({
+            "baseline_sha256": baseline_sha256, "source_sha256": song["source_sha256"],
+            "segments": editor_segments(doc), "beats": [round(t * 1000) for t in beats],
+            "pitch_names": sorted(set(PC_FLAT + PC_SHARP)), "qualities": list(QUALITY_INTERVALS),
+            "aliases": QUALITY_ALIASES, "edit_at": edit_at,
+        }, ensure_ascii=False).replace("<", "\\u003c")
+        editor_button = ('<button id="open-editor" type="button" aria-expanded="false" '
+                         'aria-controls="editor-shell">' + tr("Edit chords", "编辑和弦") + "</button>")
+        editor_lane = f'<div id="chord-lane" style="width:{width:.1f}px" hidden></div>'
+        editor_code = Path(__file__).with_name("chord_timeline.html").read_text(encoding="utf-8")
+        editor = f"""
+<section class="editor-shell" id="editor-shell" hidden>
+ <form class="editor-row" id="edit-fields">
+  <label>{tr("Chord", "和弦")} <input id="edit-label" autocomplete="off" size="12"></label>
+  <label>{tr("Start (s)", "开始（秒）")} <input id="edit-start" type="number" min="0" step=".001"></label>
+  <label>{tr("End (s)", "结束（秒）")} <input id="edit-end" type="number" min="0" step=".001"></label>
+  <button>{tr("Apply to clip", "更新片段")}</button>
+ </form>
+ <div class="editor-row">
+  <button id="edit-split" type="button">{tr("Split at playhead", "在播放头切分")}</button>
+  <button id="edit-merge" type="button">{tr("Merge with next", "与右侧合并")}</button>
+  <label><input id="edit-snap" type="checkbox" checked> {tr("Snap to beats", "吸附拍点")}</label>
+  <label><input id="edit-loop" type="checkbox"> {tr("Loop clip", "循环片段")}</label>
+  <button id="edit-undo" type="button">{tr("Undo", "撤销")}</button>
+  <button id="edit-redo" type="button">{tr("Redo", "重做")}</button>
+  <button id="edit-download" type="button">{tr("Export edit file", "导出修订文件")}</button>
+  <button id="edit-save" type="button" hidden>{tr("Save to analysis", "写回原分析")}</button>
+ </div>
+ <p class="editor-status" id="editor-status" role="status"></p>
+</section>
+<script type="application/json" id="chord-edit-data">{strings}</script>"""
 
     return f"""<!doctype html>
 <html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -449,6 +558,12 @@ def build_page(doc, voices, materials, struct, audio_rel, px, localkeys=None,
  .review{{margin-top:10px;border-top:1px solid #d9e0e4}}
  .review summary{{cursor:pointer;padding:12px 14px;color:#254c6b;font-size:14px;font-weight:600}}
  .review summary:hover{{background:#edf2f6}}
+ .evidence p{{padding:0 14px}}
+ .evidence-table{{max-height:24rem;overflow:auto;margin:0 14px 12px}}
+ .evidence table{{width:100%;border-collapse:collapse;font-size:14px;text-align:left}}
+ .evidence th,.evidence td{{padding:6px 10px;border-bottom:1px solid #d9e0e4}}
+ .evidence th{{position:sticky;top:0;background:#f4f6f8}}
+ .evidence button{{white-space:nowrap}}
  :focus-visible{{outline:2px solid #1565c0;outline-offset:2px}}
  #score .nt{{opacity:.62}}
  #score .nt.on{{opacity:1}}
@@ -456,6 +571,7 @@ def build_page(doc, voices, materials, struct, audio_rel, px, localkeys=None,
  #score .ch{{opacity:.45}}
  #score .ch.cur{{opacity:1}}
  #score .ch.cur text{{fill:#e53935}}
+ .wrap.editing #score .ch{{visibility:hidden}}
  .warn{{color:#e65100;font-size:12px;padding:6px 14px}}
  {review_css}
 </style></head><body>
@@ -466,13 +582,16 @@ def build_page(doc, voices, materials, struct, audio_rel, px, localkeys=None,
   <input id="seek" type="range" aria-label="{tr('Playback position', '播放位置')}" min="0" max="{duration:.2f}" step="0.01" value="0">
   <span class="time"><span id="cur">0:00</span> / <span id="dur">0:00</span></span>
   <label><input id="follow" type="checkbox" checked> {tr('Follow playback', '跟随')}</label>
+  {editor_button}
  </div>
 </header>
 {audio_tag}
 {audio_note}
-<div class="wrap" id="wrap">{svg}</div>
+{editor}
+<div class="wrap" id="wrap">{editor_lane}{svg}</div>
 <div class="hint">{tr('Click the score to seek. Red marks the current note and chord. Hover to see the recording time.', '点击谱面跳转。红色标出当前音符和和弦。悬停可查看原录音时间。')}</div>
 {review_panel}
+{evidence_html}
 <script>
 const au=document.getElementById('au'), wrap=document.getElementById('wrap');
 const ph=document.getElementById('ph'), dot=document.getElementById('phdot');
@@ -498,7 +617,7 @@ function activeNotes(t){{
     n.classList.toggle('on', t>=s && t<e+0.02);
   }}
   let curCh=null;
-  for(const c of chs){{ if(+c.dataset.s<=t+0.001) curCh=c; }}
+  for(const c of chs){{ if(+c.dataset.s<=t+0.001 && t<+c.dataset.e) curCh=c; }}
   for(const c of chs) c.classList.toggle('cur', c===curCh);
 }}
 function frame(){{
@@ -507,6 +626,7 @@ function frame(){{
   ph.setAttribute('x1',x); ph.setAttribute('x2',x);
   dot.setAttribute('cx',x);
   activeNotes(t);
+  if(window.chordEditorClock) window.chordEditorClock(t);
   seek.value=t;
   cur.textContent=fmt(t);
   if(follow.checked){{
@@ -525,7 +645,24 @@ async function toggle(){{
 pp.onclick=toggle;
 au.addEventListener('ended',()=>{{playing=false;pp.textContent={json.dumps(play, ensure_ascii=False)};}});
 seek.oninput=()=>{{ au.currentTime=+seek.value; if(!playing) frame(); }};
+const evidence = document.getElementById('score-evidence');
+if (evidence) {{
+  const reveal = () => {{
+    if (location.hash !== '#score-evidence') return;
+    evidence.open = true;
+    evidence.scrollIntoView();
+  }};
+  window.addEventListener('hashchange', reveal);
+  reveal();
+  evidence.addEventListener('click', ev => {{
+    const button = ev.target.closest('button[data-evidence-time]');
+    if (!button) return;
+    au.currentTime = Number(button.dataset.evidenceTime);
+    if (!playing) frame();
+  }});
+}}
 wrap.onclick=(ev)=>{{
+  if(ev.target.closest('#chord-lane')) return;
   const r=wrap.querySelector('svg').getBoundingClientRect();
   const x=ev.clientX-r.left;
   const t=Math.max(0,Math.min(total(),(x-LEFT)/PX));
@@ -536,8 +673,18 @@ document.addEventListener('keydown',(e)=>{{
     e.preventDefault(); toggle();
   }}
 }});
+const requested = Number(new URLSearchParams(location.search).get('t') ?? {json.dumps(edit_at)});
+function seekToRequest(){{
+  au.currentTime=Math.max(0,Math.min(total(),requested));
+  frame();
+}}
+if(isFinite(requested) && requested>0){{
+  if(au.readyState>=1) seekToRequest();
+  else au.addEventListener('loadedmetadata',seekToRequest,{{once:true}});
+}}
 frame();
 </script>
+{editor_code}
 </body></html>"""
 
 
@@ -557,6 +704,8 @@ def main():
     ap.add_argument("--outdir", default="out")
     ap.add_argument("--px", type=float, default=PX_PER_SEC)
     ap.add_argument("--include-review", action="store_true", help="Embed the note and drum overview")
+    ap.add_argument("--portable-editor", type=Path, help="Standalone HTML editor with embedded audio")
+    ap.add_argument("--edit-at", type=float, default=0., help="Initial recording time for the standalone editor")
     add_language_argument(ap)
     args = ap.parse_args()
 
@@ -588,20 +737,38 @@ def main():
     audio_rel = ensure_preview(audio_src, outdir, name) if audio_src else None
     if audio_rel is None and audio_src:
         audio_rel = Path(os.path.relpath(audio_src.resolve(), outdir.resolve())).as_posix()
+    if args.portable_editor:
+        if not audio_rel:
+            ap.error("A recording is required for the standalone editor")
+        audio_file = outdir / audio_rel
+        mime = {".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav",
+                ".flac": "audio/flac", ".ogg": "audio/ogg"}.get(audio_file.suffix.lower())
+        if not mime:
+            ap.error("The standalone editor requires an AAC, MP3, WAV, FLAC or Ogg preview")
+        audio_rel = f"data:{mime};base64," + base64.b64encode(audio_file.read_bytes()).decode("ascii")
 
-    overview, overview_css = None, ""
+    overview, overview_css, evidence = None, "", ""
     if args.include_review:
         review = import_module("09_review")
         drums = review.load_review_drums(voices, vp.parent, outdir, name) if use_voices else []
         overview = review.build_html(doc, voices, mats, struct, review.PX_PER_SEC,
                                      drums=drums, embedded=True, lang=args.lang)
         overview_css = review.REVIEW_CSS
+        try:
+            evidence = score_review(src, doc, voices, bool(audio_rel), translator(language_for(args.lang)))
+        except (ImportError, OSError, RuntimeError, ValueError) as exc:
+            print(f"[{name}] score cross-check unavailable: {exc}", file=sys.stderr)
     outdir.mkdir(parents=True, exist_ok=True)
+    from separation import source_id
     page = build_page(doc, voices, mats, struct, audio_rel, args.px, localkeys=loc,
-                      review_html=overview, review_css=overview_css, lang=args.lang)
-    out = outdir / f"{name}.player.html"
+                      review_html=overview, review_css=overview_css, lang=args.lang,
+                      baseline_sha256=source_id(src), edit_at=args.edit_at if args.portable_editor else None,
+                      evidence_html=evidence)
+    out = args.portable_editor or outdir / f"{name}.player.html"
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page, encoding="utf-8")
-    print(f"[{name}] -> {out}  audio={audio_rel}")
+    audio_label = "embedded" if args.portable_editor else audio_rel
+    print(f"[{name}] -> {out}  audio={audio_label}")
 
 
 if __name__ == "__main__":

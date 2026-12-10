@@ -103,9 +103,12 @@ If setup fails, report the error to the user; do not silently switch engines.
    ```
    <PY> -W ignore <skill-dir>/scripts/01_extract.py audio/<file> --outdir out
    ```
-   Two independent madmom engines (DeepChroma and CNN+CRF) run by default; their
-   agreement is printed and disagreeing intervals are marked `confidence: "conflict"`
-   downstream. `--list-engines` shows available engines; `--engine a,b,c` runs any
+   BTC and madmom CNN+CRF run when BTC weights are available, with two madmom
+   engines as the fallback. Root and triad agreement are reported separately.
+   The downstream JSON retains individual votes, `confidence: "conflict"` and
+   `conflict_share` for chords overlapping a disputed interval. Triad agreement
+   leaves sevenths and extensions open. `--list-engines` shows available engines;
+   `--engine a,b,c` runs any
    combination; if the primary engine fails, the next one is used automatically.
    Relay any failure output to the user in full.
 2b. **Structure analysis** (segments / beats / BPM — do NOT guess sections from
@@ -345,14 +348,30 @@ All remote weights go through `scripts/models.py` + `models/manifest.json`:
    ```
    <PY> -W ignore <skill-dir>/scripts/10_bundle.py --outdir out
    ```
-   Writes `out/index.html`: per-track cards with duration, key-by-section,
-   chord/inversion/section/material counts, score checks, and links grouped into
-   "open/play", "analysis", "data". It only reads existing JSON — no recompute,
-   so it cannot change any accuracy number. Give this path to a human first.
+   Writes `out/index.html`, with a shared workspace for switching tracks and
+   opening the timeline, score, analysis, review, and chord editor. Related
+   scores, exports, and diagnostic files are in More outputs. Use repeatable
+   `--track-dir` and `--review-dir` to bring existing folders into the same view.
+   The workspace reads existing outputs. Give this path to a human first.
 5. **Analyze / answer**: use the combined `<name>.analysis.md` from `run_all.py`
    for the meter/key timeline, harmonic map, local key audit, and section materials.
-   Read `<name>.chords.json` for evidence on individual chords. Link the engraved
-   sheet and PDF companions from `index.html` when delivering a score.
+   For a disputed passage, run `cross_verify.py <name>.chords.json START END` with
+   recording seconds. Use `--pitches MIDI ...` for targeted original-audio measurements.
+   Use `--voice-check` to find stable vocal-stem pitches that conflict with or are
+   absent from the transcription. Compare them to the original mix. The packet also
+   includes note-derived chord candidates and possible same-voice step motion.
+   Treat a 4→3 candidate as a suspension hypothesis and check preparation and bass.
+   Use `--align-repeats` to retrieve evidence from the corresponding beat in other
+   occurrences. The queried beats are excluded from alignment scoring. Check local
+   differences, including root, quality, and bass after undoing transposition, and
+   leave low-margin positions as search leads. Link the engraved sheet
+   and PDF companions from `index.html` when delivering a score.
+   Use `run_all.py AUDIO --harmony-review` to produce a separate whole-recording
+   audition draft. To use existing analysis, run
+   `review_publish.py <name>.chords.json NEW_OUTPUT --auto`.
+   Review the source audio and alternatives in the resulting `index.html`.
+   Choices can be exported as a manifest for `review_publish.py`, or published
+   from a locally served review using `review_server.py NEW_OUTPUT`.
 6. **Regression check (optional)**: with a reference annotation,
    ```
    <PY> -W ignore <skill-dir>/scripts/05_eval.py out/<name>.chords.json ref.lab --vocab mirex

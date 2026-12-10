@@ -433,7 +433,7 @@ def process(path: Path, outdir: Path, window, hop, threshold, min_strength, json
     if not json_only:
         md = build_md(song, breaks, events, window=window, hop=hop, threshold=threshold, lang=lang)
         (outdir / f"{name}.localkeys.md").write_text(md, encoding="utf-8")
-    payload = {"schema": "localkeys-v1", "window": window, "hop": hop,
+    payload = {"schema": "localkeys-v1", "source_sha256": song.get("source_sha256"), "window": window, "hop": hop,
                "threshold": threshold, "breaks": breaks, "events": events,
                "key_changes": changes or []}
     (outdir / f"{name}.localkeys.json").write_text(

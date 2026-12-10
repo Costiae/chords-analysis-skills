@@ -20,13 +20,19 @@ QUAL_WEIGHT = {"maj": 0, "min": 1}  # 调性推断只看大小三和弦
 
 
 def merge_short(chords, min_dur=0.15):
-    """合并过短的碎片(<0.15s)到相邻和弦。"""
-    out = [c for c in chords if (c["end"] - c["start"]) >= min_dur or c["label"] == "N"]
-    if not out:
-        return chords
-    for i in range(1, len(out)):
-        if out[i]["start"] < out[i - 1]["end"]:
-            out[i]["start"] = out[i - 1]["end"]
+    """Only absorb a brief interruption when the same chord brackets it."""
+    out = []
+    for j, chord in enumerate(chords):
+        if len(out) >= 2:
+            previous, center = chords[j - 2:j]
+            if (previous["label"] == chord["label"] != "N"
+                    and center["label"] != "N" and center["end"] - center["start"] < min_dur
+                    and out[-1]["start"] == center["start"]
+                    and previous["end"] == center["start"] and center["end"] == chord["start"]):
+                out.pop()
+                out[-1]["end"] = chord["end"]
+                continue
+        out.append(dict(chord))
     return out
 
 
@@ -66,6 +72,13 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
     import harmony as H
 
     doc = json.loads(path.read_text(encoding="utf-8-sig"))
+    published = outdir / f"{path.stem.removesuffix('.raw')}.chords.json"
+    digest = (doc.get("song") or {}).get("source_sha256")
+    if digest and published.is_file():
+        existing = json.loads(published.read_text(encoding="utf-8-sig"))
+        if (existing.get("timeline_edit") or {}).get("source_sha256") == digest:
+            print(f"[{path.stem}] keeping the published manual chord timeline")
+            return
     chords = merge_short(doc["chords"])
 
     # 时长加权直方图
@@ -165,23 +178,18 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
             entry["quality_margin"] = qmargin
         out_chords.append(entry)
 
-    # 集成验证(ensemble)结果透传 + 冲突时长统计
+    # 全曲统计按投票区间计时，单个和弦也保留实际冲突占比。
     ens = doc.get("ensemble")
     conflicts = None
     if ens:
-        out_chords_by = {(c["start"], c["end"]): c for c in out_chords}
-        for it in ens["intervals"]:
-            if it["agree"]:
-                continue
-            # 找覆盖该时段的主引擎和弦,标记冲突
-            for c in out_chords:
-                if c["start"] <= it["start"] and c["end"] >= it["end"]:
-                    c.setdefault("confidence", "conflict")
-                    break
-        conf_secs = sum(c["end"] - c["start"] for c in out_chords
-                        if c.get("confidence") == "conflict")
-        conflicts = {"engines": ens["engines"], "agreement": ens["agreement"],
-                     "conflict_seconds": round(conf_secs, 1)}
+        conflicts = H.ensemble_evidence(ens)
+        disagreements = [it for it in conflicts["intervals"] if not it["agree"]]
+        for c in out_chords:
+            seconds = sum(max(0.0, min(c["end"], it["end"]) - max(c["start"], it["start"]))
+                          for it in disagreements)
+            if seconds > 0:
+                c["confidence"] = "conflict"
+                c["conflict_share"] = round(seconds / (c["end"] - c["start"]), 3)
 
     song = dict(doc["song"])
     song_dur = float(song.get("duration_sec") or 1.0)
@@ -420,12 +428,16 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
                 "stems": {k: v.get("notes") for k, v in stems.items()},
                 "midi": tr.get("midi"),
             }
+            if tr.get("accompaniment_review"):
+                result["transcription"]["accompaniment_review"] = tr["accompaniment_review"]
     if instrumentation_file and instrumentation_file.is_file():
         evidence = json.loads(instrumentation_file.read_text(encoding="utf-8"))
         if (evidence.get("schema") == "instrumentation-v1" and song.get("source_sha256")
                 and evidence.get("source_sha256") == song["source_sha256"]):
             result["instrumentation"] = {key: evidence[key] for key in
                                          ("status", "backend", "ensemble", "families", "routing")}
+            if evidence.get("stem_evidence"):
+                result["instrumentation"]["stem_evidence"] = evidence["stem_evidence"]
             result["instrumentation"]["report"] = instrumentation_file.name
     outdir.mkdir(parents=True, exist_ok=True)
     stem = path.stem.removesuffix(".raw")
@@ -442,8 +454,8 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
     print(f"{path.stem}: {len(out_chords)} chords | key={key or '?'}")
     print(f"  top: {top}")
     if conflicts:
-        print(f"  ensemble: agreement={conflicts['agreement']:.1%}, "
-              f"conflict={conflicts['conflict_seconds']}s — 见 chords[].confidence")
+        print(f"  ensemble: root={conflicts['root_agreement']:.1%}, "
+              f"core={conflicts['agreement']:.1%}, conflict={conflicts['conflict_seconds']:.1f}s")
     if segments:
         seg_line = " ".join(f"{s['label']}[{fmt_sec(s['start'])}]" for s in segments)
         print(f"  structure: {seg_line}")

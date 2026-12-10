@@ -129,8 +129,16 @@ def main():
     out.append("- " + " · ".join(meta))
     if doc.get("ensemble"):
         e = doc["ensemble"]
-        out.append(tr("- Detector agreement {agreement:.1%} ({conflict_seconds}s in conflict)",
-                      "- 识别一致率 {agreement:.1%}(冲突 {conflict_seconds}s)", **e))
+        if "root_agreement" in e:
+            out.append(tr(
+                "- Root agreement {root_agreement:.1%} · Triad agreement {agreement:.1%} · "
+                "Root disagreement {root_conflict_seconds:.1f}s · Same-root quality disagreement {quality_conflict_seconds:.1f}s",
+                "- 根音一致 {root_agreement:.1%} · 和弦骨架一致 {agreement:.1%} · "
+                "根音分歧 {root_conflict_seconds:.1f} 秒 · 同根音性质分歧 {quality_conflict_seconds:.1f} 秒",
+                **e))
+        else:
+            out.append(tr("- Detector agreement {agreement:.1%} ({conflict_seconds}s in conflict)",
+                          "- 识别一致率 {agreement:.1%}(冲突 {conflict_seconds}s)", **e))
     if doc.get("voices"):
         v = doc["voices"]
         out.append(tr("- Melody notes {melody} / Bass notes {bass} / Inversions {inversions}",
@@ -271,6 +279,47 @@ def main():
             render_materials = import_module("07_sections").build_md
             out.append(render_materials(song, materials["segments"], materials["materials"],
                                         materials["pre_chorus_candidates"], combined=True, lang=args.lang))
+
+    if args.combined and doc.get("timeline_edit"):
+        edit = doc["timeline_edit"]
+        manual_count = sum(c.get("confidence") == "manual" for c in chords)
+        out.append(tr("## Manual Timeline Edits", "## 手动时间轴修订"))
+        out.append("")
+        out.append(tr("Revision {revision} · {count} edited clips", "修订 {revision} · {count} 个手动片段",
+                      revision=edit["revision"], count=manual_count))
+        out.append("")
+
+    if args.combined and doc.get("review_revision"):
+        out.append(tr("## Review Draft", "## 和声复核稿"))
+        out.append("")
+        out.append(str(doc["review_revision"]["id"]))
+        out.append("")
+        decisions = {"apply": tr("Projected", "已写入复核稿"),
+                     "keep": tr("Retained", "保留"), "unresolved": tr("Unresolved", "待定")}
+        for case in doc.get("review_cases", []):
+            out.append(f"- {case['start']:.3f}–{case['end']:.3f} s · {decisions[case['status']]} · "
+                       f"{case['judgment']}")
+        out.append("")
+
+    if args.combined:
+        out.append(tr("## Cross-verification", "## 跨产物复核"))
+        out.append("")
+        out.append(tr(
+            "For each conclusion under review, compare aligned engine votes, bass, melody and transcribed notes. "
+            "Use material groups to locate another performance of the phrase. Cite the recording window, "
+            "supporting observations, competing explanation and remaining uncertainty. "
+            "Copied bass notes and generated harmony share their upstream evidence.",
+            "复核每个结论时，对照同一时段的引擎投票、低音、旋律和转写音符，用材料分组寻找同句的另一次演奏。"
+            "引用原曲时间窗、支持观测、竞争解释和未决字段。复用的低音与生成的伴奏须追溯到上游。"))
+        out.append("")
+        out.append("`cross_verify.py <track.chords.json> START END [--pitches MIDI ...] [--align-repeats]`")
+        disputed = [c for c in chords if c.get("confidence") == "conflict"]
+        if disputed:
+            sample = max(disputed, key=lambda c: (c["end"] - c["start"]) * c.get("conflict_share", 1))
+            out.append("")
+            out.append(tr("Suggested interval", "可先复核的区间") +
+                       f" · {sample['start']:.3f}–{sample['end']:.3f} s · {sample['label']}")
+        out.append("")
 
     text = "\n".join(out)
     suffix = "analysis" if args.combined else "map"

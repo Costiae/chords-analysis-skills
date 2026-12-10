@@ -74,7 +74,7 @@ SCRIPTS=skills/chords-analysis/scripts
 
 | 文件 | 内容 |
 | --- | --- |
-| `index.html` | 每首曲目的报告、试听、乐谱和数据入口 |
+| `index.html` | 统一入口。曲目、时间轴、跟谱、分析、复核和和弦编辑在同页切换，导出和诊断位于「更多产物」 |
 | `*.analysis.md` | 拍号与转调候选、小节和声、罗马数字、重复进行、局部调性覆盖和乐段材料 |
 | `*.chords.json` / `*.lab` | 标准 [chords-v1 数据](skills/chords-analysis/references/schema.md)和带时间区间的 MIREX 和弦标注 |
 | `*.instrumentation.json` / `*.voices.json` | 乐器族证据、分轨路线、对齐后的旋律和低音候选 |
@@ -83,9 +83,13 @@ SCRIPTS=skills/chords-analysis/scripts
 | `*.lead.musicxml` / `*.score.musicxml` / `*.transcribed.musicxml` | 可编辑的功能谱、和声分析示意谱和转写草稿，以及可用时的 MIDI 与 PDF |
 | `*.score-analysis.json` / `*.composition.json` / `*.score-review.html` | 谱面事件、古典／爵士／现代和声观察、逐小节复核 |
 
-有 BTC 权重时，和弦识别结合 BTC-170 与 madmom CNN+CRF，否则回退到双 madmom 引擎。可按识别一致率和冲突标记定位分歧，并对照录音检查七和弦、延伸音、乐器归属和复杂段落。分析谱里的和声声部由和弦符号生成。
+有 BTC 权重时，和弦识别结合 BTC-170 与 madmom CNN+CRF，否则回退到双 madmom 引擎。根音和三和弦骨架的一致率分别按时长加权。例如，`C:maj7` 与 `C:maj` 的三和弦骨架一致。可用各引擎的投票和 `conflict_share` 定位分歧，并对照录音检查七和弦、延伸音、乐器归属和复杂段落。分析谱里的和声声部由和弦符号生成。
 
 ## 转写与谱面复核
+
+从统一页的「复核」进入原曲与谱面交叉核对。有人声分轨时可检查稳定音高与转写的分歧，点时间可跳到原曲。转写和弦备选显示同窗共响音符给出的候选。四度走向三度是待核对的旋律线索，需结合准备音和低音判断。
+
+用 `cross_verify.py 曲目.chords.json 起始秒 结束秒 --voice-check --pitches 59 60` 查询同窗的人声测量和原曲频点。加 `--align-repeats` 可比较对应重复段，并在移调归一后对照根音、性质及低音。
 
 - 默认的 `auto` 模式使用本地 YAMNet 证据，在原音、四源和六源转写之间选择。可用 `--transcription-profile mix|standard|detailed` 手动指定。`--skip stems` 保留原音用于转写，节拍模型仍可能在内部使用分离。
 - 详细分轨时可加 `--reduce-accompaniment-bleed`，对照钢琴与吉他原分轨和减串音版本。用 `--adtof-bin PATH` 或 `ADTOF_BIN` 加入五类鼓点候选，并导出与录音对齐的独立 `*.drums.midi`。
@@ -126,6 +130,16 @@ SCRIPTS=skills/chords-analysis/scripts
 ```
 
 评估真实录音的转写准确度时，请为 `transcription_eval.py` 提供独立的音符或鼓点标注。`transcription-benchmark-v1` 清单记录片段音频、参考标注和可选的现有预测。可选的 ADTOF 与 MT3-Infer 运行环境需要 Python 3.12 和 [requirements-transcription.txt](skills/chords-analysis/requirements-transcription.txt)。
+
+## 在原分析里编辑和弦
+
+打开曲目的跟随播放器，点「编辑和弦」。点选片段可试听，拖右边缘可移动与下一片段的分界，也可在播放头位置切分、合并相邻片段、循环试听或撤销和重做草稿。和弦输入支持 `Bb:maj/D`、`G:7` 和 `N` 等符号。
+
+```bash
+.venv39/bin/python skills/chords-analysis/scripts/timeline_edits.py "out/曲目.chords.json" --serve --lang zh-CN
+```
+
+用命令输出的本机网址打开播放器，点击「写回原分析」。导出的修订文件也可以用同一命令的 `--apply chord-timeline-edit.json` 写回。发布会重建原目录的和声报告、LAB、和弦谱和播放器，并在 `.chord-history/` 保存上一版。可用 `--restore-previous` 把上版和弦恢复为一个新版本。原录音、转写音符和演奏 MIDI 继续沿用既有结果。以同一录音重跑分析时会保留已发布的手动和弦。
 
 ## 模型与参考
 
