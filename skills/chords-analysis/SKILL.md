@@ -172,7 +172,9 @@ If setup fails, report the error to the user; do not silently switch engines.
    ```
    When starting from audio, use `run_all.py` to inspect instrumentation before
    chord analysis and separation. Check the `.instrumentation.json` report for
-   the detected instrument families and routed profile. The standalone
+   the detected instrument families and routed profile. `stem_evidence` records
+   what the same classifier hears in the aligned stems, including residual
+   candidates in `other`. Confirm sources with the recording. The standalone
    transcriber defaults to the original audio. Add `--profile detailed`
    (or `run_all.py --transcription-profile detailed`)
    for six-source guitar and piano candidates. The four-source stems remain
@@ -180,7 +182,16 @@ If setup fails, report the error to the user; do not silently switch engines.
    separated audio, and report leakage or missing notes as unresolved evidence.
    `candidates` stores estimated notes before filtering. `notes` is the event
    list used to build per-stem and combined MIDI. Matching bass observations
-   from 2c are reused at default thresholds. Treat the outputs as review drafts.
+   from 2c are reused at default thresholds. The melody and vocal MIDI both
+   exclude estimates near the separation floor based on the vocal stem and
+   the local mix. Same-pitch vocal fragments are joined when pitch and level
+   continue through the boundary. Guitar releases are reviewed against harmonic
+   decay on the aligned guitar stem. `stems[].articulation` records changes
+   applied before MIDI export. Treat the outputs as review drafts.
+   If ADTOF is installed, set `ADTOF_BIN` or pass `--adtof-bin` to include the
+   five-class drum candidate in the combined MIDI and on an unpitched staff.
+   `--reduce-accompaniment-bleed` reviews detailed piano and guitar stems before
+   transcription and records both source paths for comparison.
    For newly generated multitrack playback, use the relative stem loudness
    stored in `*.mix-balance.json`. Rebalance an existing performance MIDI
    explicitly with `--balance-stems` and its matching transcription.

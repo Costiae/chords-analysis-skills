@@ -5,12 +5,129 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from separation import FOUR_STEMS, cached_separation, separate_stems
+from accompaniment import transfer_shared_signal
+from note_articulation import join_vocal_sustains, review_guitar_releases
+from separation import FOUR_STEMS, cached_separation, filter_quiet_vocal_notes, separate_stems
 
 transcription = importlib.import_module("01e_transcribe")
 
 
 class TranscriptionTests(unittest.TestCase):
+    def test_cymbal_calibration_keeps_other_hits_and_reuses_recorded_dynamics(self):
+        import numpy as np
+        import soundfile
+        from mido import Message, MidiFile, MidiTrack
+        from drums import shape_cymbal_midi
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source, waves, edited = (Path(tmp) / name for name in ("before.mid", "drums.wav", "after.mid"))
+            rate = 24000
+            samples = np.zeros(rate)
+            hit = np.sin(2 * np.pi * 7000 * np.arange(1440) / rate)
+            samples[4800:6240] = .03 * hit
+            samples[14400:15840] = .30 * hit
+            soundfile.write(waves, samples, rate)
+            MidiFile(ticks_per_beat=480, tracks=[MidiTrack([
+                Message("note_on", channel=9, note=49, velocity=100, time=192),
+                Message("note_off", channel=9, note=49, time=48),
+                Message("note_on", channel=9, note=38, velocity=100, time=48),
+                Message("note_off", channel=9, note=38, time=48),
+                Message("note_on", channel=9, note=49, velocity=100, time=240),
+                Message("note_off", channel=9, note=49, time=48),
+            ])]).save(source)
+            shape_cymbal_midi(source, edited, waves, 0)
+            before, after = MidiFile(source).tracks[0], MidiFile(edited).tracks[0]
+            self.assertEqual(before[1:4], after[1:4])
+            self.assertEqual([event.time for event in before], [event.time for event in after])
+            self.assertLess(after[0].velocity, after[4].velocity)
+            self.assertLess(after[4].velocity, 100)
+
+    def test_drum_kit_uses_percussion_notes_in_midi_and_musicxml(self):
+        import pretty_midi
+        from performance_midi import check_score_midi, read_performance_notes, write_note_midi
+        from score_analysis import notation_score
+        from score_context import write_score_xml
+        from transcription_score import build_score
+
+        events = [{"start": start, "end": end, "midi": value, "stem": stem, "velocity": .75}
+                  for start, end, value, stem in ((.13, .18, 35, "drums"), (.18, .25, 35, "drums"),
+                                                  (.13, .25, 42, "drums"), (.13, .25, 35, "bass"))]
+        doc = {"schema": "transcription-v1", "notes": events}
+        timing = {}
+        score = build_score(doc, {}, "Band", timing=timing)
+        with tempfile.TemporaryDirectory() as tmp:
+            xml, midi = (Path(tmp) / name for name in ("kit.musicxml", "kit.mid"))
+            write_score_xml(score, xml, drum_kit=True)
+            write_note_midi(midi, timing["score_notes"], timing["grid"], {}, score_bars=timing["score_bars"])
+            check_score_midi(xml, midi)
+            tracks = pretty_midi.PrettyMIDI(str(midi)).instruments
+            percussion = next(track for track in tracks if track.is_drum)
+            self.assertEqual(sorted(n.pitch for n in percussion.notes), [35, 35, 42])
+            replay = read_performance_notes(midi, doc, 0)["notes"]
+            self.assertEqual(sorted(n["midi"] for n in replay if n["stem"] == "drums"), [35, 35, 42])
+            parsed = notation_score(xml)["parts"][-1]["events"]
+            self.assertEqual(sorted(h["drum_midi"] for e in parsed if e["kind"] == "unpitched"
+                                    for h in e["heads"] if h["tie"] not in ("continue", "stop")), [35, 35, 42])
+
+    def test_accompaniment_spill_reduction_conserves_the_pair(self):
+        import numpy as np
+
+        rate = 22050
+        t = np.arange(rate * 2, dtype=np.float32) / rate
+        keys = np.sin(2 * np.pi * 294 * t) * ((t > .12) & (t < 1.6))
+        strings = np.sin(2 * np.pi * 440 * t) * ((t > .35) & (t < 1.8))
+        keys = np.column_stack((keys, .8 * keys))
+        strings = np.column_stack((.7 * strings, strings))
+        first = .84 * keys + .16 * strings
+        second = .84 * strings + .16 * keys
+        move = transfer_shared_signal(first, second)
+        np.testing.assert_allclose((first + move) + (second - move), first + second, atol=1e-6)
+        for estimated, corrected, target in ((first, first + move, keys), (second, second - move, strings)):
+            self.assertLess(np.linalg.norm(corrected - target), .75 * np.linalg.norm(estimated - target))
+
+    def test_vocal_sustain_joins_estimated_splits_and_keeps_real_rearticulation(self):
+        import numpy as np
+
+        sr = 22050
+        times = np.arange(sr * 2) / sr
+        wave = .4 * np.sin(2 * np.pi * 220 * times + .7 * np.sin(2 * np.pi * 5 * times))
+        wave[(times >= .96) & (times < 1.04)] = 0
+        notes = [{"start": .1, "end": .5, "midi": 57}, {"start": .5, "end": .98, "midi": 57},
+                 {"start": 1.02, "end": 1.7, "midi": 57}]
+        joined, changes = join_vocal_sustains(notes, wave, sr)
+        self.assertEqual(joined, [{**notes[0], "end": .98}, notes[2]])
+        self.assertEqual([item["removed_attack"] for item in changes], [.5])
+        self.assertEqual(notes[0]["end"], .5)
+
+    def test_guitar_releases_follow_the_matching_pitch_without_moving_transients(self):
+        import numpy as np
+
+        sr = 22050
+        times = np.arange(sr * 2) / sr
+        # A second note rings on while a lower note is muted early.
+        wave = (.4 * np.sin(2 * np.pi * 220 * times) * ((.15 <= times) & (times < .53))
+                + .4 * np.sin(2 * np.pi * 329.63 * times) * ((.23 <= times) & (times < .73)))
+        notes = [{"start": .15, "end": .9, "midi": 57}, {"start": .23, "end": .68, "midi": 64}]
+        edited, changes = review_guitar_releases(notes, wave, sr)
+        self.assertEqual([n["start"] for n in edited], [.15, .23])
+        self.assertAlmostEqual(edited[0]["end"], .53, delta=.04)
+        self.assertAlmostEqual(edited[1]["end"], .73, delta=.04)
+        self.assertEqual({item["midi"] for item in changes}, {57, 64})
+
+    def test_vocal_activity_keeps_exposed_soft_notes_and_rejects_separation_floor(self):
+        import librosa
+        import numpy as np
+
+        sr = 22050
+        samples = np.sin(2 * np.pi * 220 * np.arange(sr) / sr)
+        stem = np.concatenate((samples * 0.5, samples * 0.0005, samples * 0.0005))
+        mix = np.concatenate((samples * 0.6, samples * 0.6, samples * 0.0005))
+        notes = [{"start": 0.2, "end": 0.8}, {"start": 1.2, "end": 1.8},
+                 {"start": 2.2, "end": 2.8}]
+        with patch.object(librosa, "load", return_value=(mix, sr)):
+            self.assertEqual(filter_quiet_vocal_notes(notes, stem, Path("mix.wav"), sr),
+                             [notes[0], notes[2]])
+
     def test_default_uses_original_even_when_candidate_cache_exists(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

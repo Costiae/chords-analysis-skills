@@ -10,7 +10,7 @@ from shutil import copyfileobj
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-from separation import source_id
+from separation import cached_separation, source_id
 
 
 INSTRUMENTATION_SUFFIX = ".instrumentation.json"
@@ -176,6 +176,38 @@ def select_profile(report, requested="auto", *, skip_stems=False):
             and detected == ["piano"]}
 
 
+def check_stems(audio, outdir, report):
+    """Add evidence from aligned stems. Keep the original mix classification and route."""
+    if report["status"] != "analyzed" or report["routing"]["profile"] == "mix":
+        return {}
+    candidates = {}
+    for model in report["routing"]["separation_models"]:
+        cached = cached_separation(audio, outdir, model, digest=report["source_sha256"])
+        if not cached:
+            continue
+        _, stems, _ = cached
+        for name, path in stems.items():
+            if name == "other" and name in candidates:
+                candidates["four_source_other"] = candidates[name]
+            if name not in candidates or name in ("piano", "guitar", "other"):
+                candidates[name] = (model, path)
+
+    evidence = {}
+    for name, (model, path) in candidates.items():
+        try:
+            session, labels, _ = model_session()
+            _, patches = audio_scores(path, session, labels)
+            families, _, _ = infer_ensemble(patches)
+            expected = next((family for family in families if family["family"] == name), None)
+            evidence[name] = {"model": model, "audio": path.relative_to(outdir).as_posix(),
+                              "windows_analyzed": len(patches), "families": families,
+                              "expected_family_supported": (bool(expected and expected["detected"])
+                                                            if name in FAMILIES else None)}
+        except (ImportError, OSError, RuntimeError, ValueError, KeyError) as exc:
+            evidence[name] = {"model": model, "error": str(exc)}
+    return evidence
+
+
 def write_report(audio, outdir, report):
     outdir.mkdir(parents=True, exist_ok=True)
     path = outdir / (audio.stem + INSTRUMENTATION_SUFFIX)
@@ -187,9 +219,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("audio", type=Path)
     parser.add_argument("--outdir", type=Path, default=Path("out"))
+    parser.add_argument("--check-stems", action="store_true", help="Also classify existing aligned stems")
     args = parser.parse_args()
     report = analyze(args.audio)
     report["routing"] = select_profile(report)
+    if args.check_stems:
+        report["stem_evidence"] = check_stems(args.audio, args.outdir, report)
     print(write_report(args.audio, args.outdir, report))
     return 0 if report["status"] == "analyzed" else 1
 

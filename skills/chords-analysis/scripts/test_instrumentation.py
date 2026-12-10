@@ -14,7 +14,7 @@ class InstrumentationTest(unittest.TestCase):
         evidence, ensemble, profile = instrumentation.infer_ensemble(
             [{"scores": sample} for sample in scores])
         return {"status": "analyzed", "ensemble": ensemble,
-                "recommended_profile": profile, "families": evidence}
+                "recommended_profile": profile, "families": evidence, "source_sha256": "test"}
 
     def test_selects_solo_and_mixed_profiles_from_repeated_family_evidence(self):
         piano = self.report([{"piano": .63, "guitar": .1}] * 10)
@@ -34,6 +34,27 @@ class InstrumentationTest(unittest.TestCase):
         self.assertFalse(selected["piano_solo"])
         fallback = {"ensemble": "uncertain", "recommended_profile": "mix", "families": []}
         self.assertFalse(instrumentation.select_profile(fallback)["piano_solo"])
+
+    def test_stem_evidence_preserves_the_mix_route_and_reports_residual_candidates(self):
+        report = self.report([{"bass": .02, "drums": .01}] * 10)
+        report["routing"] = instrumentation.select_profile(report)
+        base = ({}, {"bass": Path("out/base-bass"), "other": Path("out/base-other")}, None)
+        detail = ({}, {"bass": Path("out/detail-bass"), "other": Path("out/detail-other")}, None)
+        scores = {"base-bass": {"bass": .7}, "base-other": {"piano": .6}, "detail-other": {"winds": .6}}
+
+        def score_stem(path, *_):
+            return 10, [{"scores": scores[path.name]}] * 10
+
+        with patch.object(instrumentation, "cached_separation", side_effect=[base, detail]), \
+                patch.object(instrumentation, "model_session", return_value=(None, [], None)), \
+                patch.object(instrumentation, "audio_scores", side_effect=score_stem):
+            evidence = instrumentation.check_stems(Path("mix"), Path("out"), report)
+        self.assertTrue(evidence["bass"]["expected_family_supported"])
+        self.assertFalse(report["families"][0]["detected"])
+        self.assertEqual(report["ensemble"], "uncertain")
+        self.assertIsNone(evidence["other"]["expected_family_supported"])
+        self.assertEqual(evidence["other"]["families"][0]["family"], "winds")
+        self.assertEqual(evidence["four_source_other"]["families"][0]["family"], "piano")
 
     def test_audio_entrypoint_runs_instrumentation_before_separation(self):
         band = self.report([{"guitar": .74, "drums": .63}] * 10)

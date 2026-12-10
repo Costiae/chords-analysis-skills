@@ -1,4 +1,10 @@
-"""Five-class General MIDI drum notation and cymbal playback."""
+"""ADTOF drum events and their five-class General MIDI notation."""
+
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
 
 
 DRUM_STEM = "drums"
@@ -12,6 +18,13 @@ DRUM_CLASSES = {
     47: ("Toms", "E", "5", "normal"),
     CYMBAL_CLASS: ("Cymbals", "A", "5", "x"),
 }
+
+
+def find_adtof(executable=None):
+    configured = executable or os.environ.get("ADTOF_BIN")
+    if configured:
+        return shutil.which(configured) or str(Path(configured).expanduser().resolve())
+    return shutil.which("adtof")
 
 
 def cymbal_velocities(stem, attacks):
@@ -61,6 +74,28 @@ def shape_cymbal_midi(source, destination, stem, audio_start):
     for (message, _), velocity in zip(attacks, velocities):
         message.velocity = velocity
     midi.save(destination)
+
+
+def transcribe_drums(stem, executable):
+    import pretty_midi
+
+    if not executable:
+        raise ValueError("ADTOF is unavailable; set --adtof-bin or ADTOF_BIN")
+    with TemporaryDirectory() as temporary:
+        midi = Path(temporary) / "drums.mid"
+        subprocess.run([executable, "--audio", str(stem), "--out", str(midi), "--device", "cpu"],
+                       check=True, timeout=900)
+        groups = pretty_midi.PrettyMIDI(str(midi)).instruments
+    hits = [{"start": note.start, "end": note.end, "midi": note.pitch,
+             "velocity": note.velocity / 127}
+            for track in groups if track.is_drum for note in track.notes]
+    unsupported = {hit["midi"] for hit in hits} - DRUM_CLASSES.keys()
+    if unsupported:
+        raise ValueError(f"Unexpected ADTOF MIDI percussion classes: {sorted(unsupported)}")
+    cymbals = [hit for hit in hits if hit["midi"] == CYMBAL_CLASS]
+    for hit, velocity in zip(cymbals, cymbal_velocities(stem, [hit["start"] for hit in cymbals])):
+        hit["velocity"] = velocity / 127
+    return sorted(hits, key=lambda hit: (hit["start"], hit["midi"]))
 
 
 def annotate_drum_staff(document):

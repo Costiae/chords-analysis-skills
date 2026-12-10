@@ -54,6 +54,33 @@ def cached_separation(audio, outdir, model="htdemucs", digest=None):
     return None
 
 
+def filter_quiet_vocal_notes(notes, stem, mix, sample_rate=22050):
+    """Reject notes near the separation floor, with a relative check for quiet singing."""
+    if not notes:
+        return notes
+    import librosa
+    import numpy as np
+
+    hop = 512
+    mixed, _ = librosa.load(str(mix), sr=sample_rate, mono=True)
+    voice_rms = librosa.feature.rms(y=stem, hop_length=hop)[0]
+    mix_rms = librosa.feature.rms(y=mixed, hop_length=hop)[0]
+    count = min(len(voice_rms), len(mix_rms))
+    # Exclude a note only when the stem is quiet relative to both a typical active
+    # passage and the local mix. The latter protects exposed, softly sung notes.
+    relative_floor = 10 ** (-36 / 20)
+    threshold = np.minimum(np.percentile(voice_rms, 95) * relative_floor,
+                           mix_rms[:count] * relative_floor)
+    active = voice_rms[:count] > np.maximum(threshold, 1e-6)
+    kept = []
+    for note in notes:
+        start = max(0, round(note["start"] * sample_rate / hop))
+        end = max(start + 1, round(note["end"] * sample_rate / hop))
+        if np.count_nonzero(active[start:end]) * 2 >= end - start:
+            kept.append(note)
+    return kept
+
+
 def separate_stems(audio, outdir, model="htdemucs"):
     import demucs_infer
     import librosa

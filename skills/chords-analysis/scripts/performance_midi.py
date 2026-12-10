@@ -255,7 +255,8 @@ def read_piano_pedal(path, stem, audio_start):
     return intervals
 
 
-def write_performance_edits(source, destination, changes, audio_start, *, allow_release_extension=False):
+def write_performance_edits(source, destination, changes, audio_start, *, allow_release_extension=False,
+                            track_name=None):
     """Move selected note events while preserving the original MIDI clock and controllers."""
     from mido import MidiFile
     from pretty_midi import PrettyMIDI
@@ -270,7 +271,10 @@ def write_performance_edits(source, destination, changes, audio_start, *, allow_
     for item in changes:
         key = item["midi"], clock.time_to_tick(item["note_start"] - audio_start)
         by_attack[key][item.get("field", "end")] = clock.time_to_tick(item["to"] - audio_start)
-    for track in file.tracks:
+    tracks = file.tracks if track_name is None else [track for track in file.tracks if track.name == track_name]
+    if track_name is not None and len(tracks) != 1:
+        raise ValueError(f"Expected one MIDI track named {track_name!r}")
+    for track in tracks:
         active = defaultdict(deque)
         tick = 0
         timed = []

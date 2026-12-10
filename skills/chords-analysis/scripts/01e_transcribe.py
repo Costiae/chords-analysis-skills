@@ -18,7 +18,10 @@ import argparse, json, math, sys
 from collections import defaultdict
 from pathlib import Path
 
-from separation import cached_separation, separate_stems, source_id
+from accompaniment import refine_accompaniment
+from drums import DRUM_STEM, find_adtof, transcribe_drums
+from note_articulation import join_vocal_sustains, review_guitar_releases
+from separation import cached_separation, filter_quiet_vocal_notes, separate_stems, source_id
 
 AUDIO_EXT = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aiff", ".aif", ".wma"}
 PROGRAMS = {"vocals": 53, "bass": 33, "other": 4, "guitar": 27, "piano": 0, "mix": 4}
@@ -78,6 +81,15 @@ def transcribe(path: Path, onset_thr=0.5, frame_thr=0.3, min_note_ms=60):
 
 
 def midi_from_notes(notes, name):
+    if name == DRUM_STEM:
+        from pretty_midi import Instrument, Note, PrettyMIDI
+
+        midi = PrettyMIDI()
+        track = Instrument(program=0, is_drum=True, name=DRUM_STEM)
+        track.notes = [Note(max(1, round(row["velocity"] * 127)), row["midi"], row["start"], row["end"])
+                       for row in notes]
+        midi.instruments.append(track)
+        return midi
     from basic_pitch.note_creation import note_events_to_midi
 
     midi = note_events_to_midi([(n["start"], n["end"], n["midi"], n["velocity"],
@@ -103,7 +115,7 @@ def voices_bass_notes(outdir: Path, audio: Path, digest, stem):
 
 
 def process(audio: Path, outdir: Path, stems_wanted, onset_thr, frame_thr, min_note_ms,
-            profile="mix"):
+            profile="mix", adtof_bin=None, reduce_accompaniment_bleed=False):
     try:
         import basic_pitch  # noqa: F401
     except Exception as e:
@@ -142,7 +154,22 @@ def process(audio: Path, outdir: Path, stems_wanted, onset_thr, frame_thr, min_n
         except Exception as e:
             errors.append(f"Six-source separation failed: {type(e).__name__}: {e}")
             print(f"[{audio.name}] {errors[-1]}", file=sys.stderr)
+    accompaniment = None
+    if reduce_accompaniment_bleed and {"piano", "guitar"} <= stems.keys():
+        try:
+            print(f"[{audio.name}] reviewing aligned piano and guitar bleed ...", flush=True)
+            reviewed, accompaniment = refine_accompaniment(stems["piano"], stems["guitar"], outdir)
+            accompaniment["raw_stems"] = {name: stems[name].relative_to(outdir).as_posix() for name in reviewed}
+            accompaniment["reviewed_stems"] = {name: path.relative_to(outdir).as_posix()
+                                                for name, path in reviewed.items()}
+            stems.update(reviewed)
+        except (ImportError, OSError, RuntimeError, ValueError) as e:
+            errors.append(f"Piano/guitar bleed review failed: {type(e).__name__}: {e}")
+            print(f"[{audio.name}] {errors[-1]}", file=sys.stderr)
+    adtof = find_adtof(adtof_bin) if use_stems else None
     wanted = stems_wanted or [s for s in PROGRAMS if s in stems]
+    if not stems_wanted and adtof and DRUM_STEM in stems:
+        wanted.append(DRUM_STEM)
     if not use_stems or (list(stems) == ["mix"] and not stems_wanted):
         wanted = ["mix"]
         if use_stems:
@@ -169,12 +196,33 @@ def process(audio: Path, outdir: Path, stems_wanted, onset_thr, frame_thr, min_n
                 events = notes
             else:
                 print(f"[{audio.name}] transcribing {stem} ...", flush=True)
-                events = transcribe(stems[stem], onset_thr, frame_thr, min_note_ms)
+                if stem == DRUM_STEM:
+                    events = transcribe_drums(stems[stem], adtof)
+                else:
+                    events = transcribe(stems[stem], onset_thr, frame_thr, min_note_ms)
                 candidates.extend(dict(n, stem=stem) for n in events)
-            notes = filter_events(events, duration, monophonic=stem in ("vocals", "bass"))
+            supported = events
+            changes = []
+            if stem in ("vocals", "guitar") and events:
+                import librosa
+
+                wave, sr = librosa.load(str(stems[stem]), sr=22050, mono=True)
+            if stem == "vocals" and events:
+                supported = filter_quiet_vocal_notes(events, wave, audio, sr)
+            notes = filter_events(supported, duration, monophonic=stem in ("vocals", "bass"))
+            if stem == "vocals" and notes:
+                notes, changes = join_vocal_sustains(notes, wave, sr)
+            elif stem == "guitar" and notes:
+                notes, changes = review_guitar_releases(notes, wave, sr)
             per_stem[stem] = {"notes": len(notes), "raw_notes": len(events),
                               "model": models.get(stem),
-                              "note_source": "voices" if reuse_bass else "basic-pitch"}
+                              "note_source": ("voices" if reuse_bass else "adtof" if stem == DRUM_STEM
+                                              else "basic-pitch")}
+            if stem == "vocals":
+                per_stem[stem]["quiet_notes_rejected"] = len(events) - len(supported)
+            if stem in ("vocals", "guitar"):
+                per_stem[stem]["articulation"] = {"method": "voiced-continuity" if stem == "vocals"
+                                                 else "harmonic-decay", "changes": changes}
             if notes:
                 midi = midi_from_notes(notes, stem)
                 if wanted != ["mix"]:
@@ -212,6 +260,8 @@ def process(audio: Path, outdir: Path, stems_wanted, onset_thr, frame_thr, min_n
         "candidates": sorted(candidates, key=lambda n: n["start"]),
         "midi": midi_path,
     }
+    if accompaniment:
+        doc["accompaniment_review"] = accompaniment
     dest = outdir / f"{audio.stem}.transcription.json"
     dest.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"[{audio.name}] transcription: {len(all_notes)} notes "
@@ -224,12 +274,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("input")
     ap.add_argument("--outdir", default="out")
-    ap.add_argument("--stems", help="逗号分隔，可选 vocals,bass,other,guitar,piano,mix")
+    ap.add_argument("--stems", help="逗号分隔，可选 vocals,bass,drums,other,guitar,piano,mix")
     ap.add_argument("--profile", choices=["mix", "standard", "detailed"], default="mix",
                     help="mix 转写原音 (默认)；standard 复用四源候选；detailed 启用六源候选")
     ap.add_argument("--onset-threshold", type=float, default=0.5)
     ap.add_argument("--frame-threshold", type=float, default=0.3)
     ap.add_argument("--min-note-ms", type=int, default=60)
+    ap.add_argument("--adtof-bin", help="用于对齐鼓轨的 ADTOF 可执行文件，也可用 ADTOF_BIN")
+    ap.add_argument("--reduce-accompaniment-bleed", action="store_true",
+                    help="若有对齐的钢琴和吉他分轨，先减弱相互串入的信号再转写")
     args = ap.parse_args()
     src = Path(args.input)
     files = find_audio(src)
@@ -238,10 +291,11 @@ def main():
         sys.exit(1)
     outdir = Path(args.outdir)
     stems = list(dict.fromkeys(s.strip() for s in (args.stems or "").split(",") if s.strip()))
-    if set(stems) - PROGRAMS.keys():
-        ap.error("--stems expects pitched tracks: vocals,bass,other,guitar,piano,mix")
+    if set(stems) - (PROGRAMS.keys() | {DRUM_STEM}):
+        ap.error("--stems expects vocals,bass,drums,other,guitar,piano,mix")
     ok = sum(process(f, outdir, stems, args.onset_threshold,
-                     args.frame_threshold, args.min_note_ms, args.profile) for f in files)
+                     args.frame_threshold, args.min_note_ms, args.profile, args.adtof_bin,
+                     args.reduce_accompaniment_bleed) for f in files)
     print(f"done: {ok}/{len(files)} succeeded")
     sys.exit(0 if ok == len(files) else 2)
 

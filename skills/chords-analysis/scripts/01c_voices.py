@@ -37,6 +37,7 @@ from pathlib import Path
 
 import numpy as np
 
+from note_articulation import join_vocal_sustains
 from separation import separate_stems
 
 AUDIO_EXT = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aiff", ".aif", ".wma"}
@@ -128,7 +129,7 @@ def phrase_endings(notes, min_gap=0.35):
     return ends
 
 
-def analyze_melody(stems: dict):
+def analyze_melody(stems: dict, audio: Path):
     import librosa
     src = stems["vocals"]
     y, sr = librosa.load(str(src), sr=SR, mono=True)
@@ -140,12 +141,20 @@ def analyze_melody(stems: dict):
     times = librosa.times_like(f0, sr=sr, hop_length=512)
     hop_sec = 512 / sr
     notes = f0_to_notes(f0, voiced, times, hop_sec)
+    from separation import filter_quiet_vocal_notes
+
+    raw_count = len(notes)
+    notes = filter_quiet_vocal_notes(notes, y, audio, sr)
+    supported_count = len(notes)
+    notes, changes = join_vocal_sustains(notes, y, sr)
     if not notes:
         raise RuntimeError("no melody notes detected in vocals stem")
     prof = pitch_class_profile(notes)
     return {
         "source": "vocals",
         "notes": notes,
+        "quiet_notes_rejected": raw_count - supported_count,
+        "articulation": {"method": "voiced-continuity", "changes": changes},
         "pitch_class_profile": prof,
         "phrase_endings": phrase_endings(notes),
         "key_candidates": key_candidates(prof),
@@ -176,10 +185,11 @@ def process(audio: Path, outdir: Path, do_melody=True, do_bass=True,
     if do_melody:
         try:
             print(f"[{orig_stem}] melody: pyin on vocals ...", flush=True)
-            doc["melody"] = analyze_melody(stems)
+            doc["melody"] = analyze_melody(stems, audio)
             kc = doc["melody"]["key_candidates"][:2]
             kc_txt = ", ".join("{} ({})".format(c["key"], c["score"]) for c in kc)
-            print(f"  notes={len(doc['melody']['notes'])} key_candidates={kc_txt}",
+            print(f"  notes={len(doc['melody']['notes'])} "
+                  f"quiet_rejected={doc['melody']['quiet_notes_rejected']} key_candidates={kc_txt}",
                   flush=True)
         except Exception as e:
             print(f"[{orig_stem}] melody failed: {type(e).__name__}: {e}", file=sys.stderr)

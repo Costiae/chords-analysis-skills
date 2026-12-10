@@ -25,7 +25,7 @@ import argparse, json, os, subprocess, sys
 from pathlib import Path
 
 from i18n import add_language_argument, translator
-from instrumentation import analyze as analyze_instrumentation, select_profile, write_report
+from instrumentation import analyze as analyze_instrumentation, check_stems, select_profile, write_report
 from performance_midi import PERFORMANCE_SUFFIX
 from rhythm_snap import RHYTHM_STRUCT_SUFFIX
 from score_analysis import PRINTED_SCORE_EXTENSIONS, SCORE_EXTENSIONS
@@ -123,6 +123,9 @@ def main():
     ap.add_argument("--transcription-mscz", action="store_true",
                     help="用已安装的 MuseScore 额外导出转写草稿工程 .transcribed.mscz")
     ap.add_argument("--musescore-bin", help="用于 PDF 和 MSCZ 导出的 MuseScore Studio 可执行文件")
+    ap.add_argument("--adtof-bin", help="用于分轨鼓组 MIDI 的 ADTOF 可执行文件，也可用 ADTOF_BIN")
+    ap.add_argument("--reduce-accompaniment-bleed", action="store_true",
+                    help="对齐分轨里同时有钢琴和吉他时减弱相互串音")
     ap.add_argument("--balance-stems", action="store_true", help="按对齐分轨的响度设置 MIDI 音量")
     ap.add_argument("--meter-map", type=Path, help="单个音频的 JSON 手动拍号表")
     ap.add_argument("--prepare-band", action="store_true",
@@ -208,13 +211,19 @@ def main():
         if "transcribe" not in skip:
             transcription = Path(args.outdir) / f"{stem}{TRANSCRIPTION_SUFFIX}"
             previous = transcription.stat().st_mtime_ns if transcription.is_file() else None
+            drum_options = ["--adtof-bin", args.adtof_bin] if args.adtof_bin else []
+            accompaniment_options = ["--reduce-accompaniment-bleed"] if args.reduce_accompaniment_bleed else []
             layers["transcription"] = run("01e_transcribe (basic-pitch)", [
                 str(SCRIPTS / "01e_transcribe.py"), str(audio), "--outdir", args.outdir,
-                "--profile", profile])
+                "--profile", profile, *drum_options, *accompaniment_options])
             # A partial run can still write usable notes from successful stems.
             if transcription.is_file() and transcription.stat().st_mtime_ns != previous:
                 updated_transcription = transcription
 
+        stem_evidence = check_stems(audio, Path(args.outdir), instrumentation)
+        if stem_evidence:
+            instrumentation["stem_evidence"] = stem_evidence
+            write_report(audio, Path(args.outdir), instrumentation)
         fmt_cmd = [str(SCRIPTS / "02_format.py"), str(raw), "--outdir", args.outdir,
                    "--instrumentation", str(report), *voice_opts]
         if updated_transcription:
