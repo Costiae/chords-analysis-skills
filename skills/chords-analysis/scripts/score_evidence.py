@@ -234,3 +234,18 @@ def step_motion(notes, chord_rows, start, end):
                        "kind": "four_to_three" if first_interval == 5 and last_interval in {3, 4}
                        else "step_into_chord"})
     return result
+
+
+def model_candidates(chords, digest, start, end, transcription):
+    path = chords.with_name(chords.name.replace(".chords.json", ".bachi.json"))
+    if not digest or not transcription or not path.is_file():
+        return []
+    from separation import source_id
+
+    note_file = chords.with_name(chords.name.replace(".chords.json", ".transcription.json"))
+    data = read(path)
+    structure = chords.with_name(chords.name.replace(".chords.json", ".struct.json"))
+    if (data.get("source_sha256") != digest or data.get("transcription_sha256") != source_id(note_file)
+            or not structure.is_file() or data.get("structure_sha256") != source_id(structure)):
+        return []
+    return [row for row in data["rows"] if row["start"] < end and row["end"] > start]

@@ -1,8 +1,13 @@
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 import numpy as np
 
-from score_evidence import compare_harmony, step_motion, symbolic_candidates, voice_residual
+from bachi_evidence import run
+from score_evidence import compare_harmony, model_candidates, step_motion, symbolic_candidates, voice_residual
 
 
 def note(midi, start=0., end=1., stem="piano"):
@@ -35,6 +40,29 @@ class ScoreEvidenceTest(unittest.TestCase):
         relation = compare_harmony(chord, peer, 2)
         self.assertTrue(relation["same_root_and_quality"])
         self.assertFalse(relation["same_root_quality_and_bass"])
+
+    def test_bachi_adapter_excludes_drum_and_rejects_stale_grid(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "take.chords.json"
+            path.write_text(json.dumps({"song": {"source_sha256": "test", "duration_sec": 3.2}}))
+            structure = root / "take.struct.json"
+            structure.write_text(json.dumps({"source_sha256": "test", "beats": [0, .4, .8, 1.2, 1.6],
+                                             "downbeats": [0, 1.6, 3.2]}))
+            trans = {"source_sha256": "test", "notes": [note(53), note(36, stem="drums")]}
+            (root / "take.transcription.json").write_text(json.dumps(trans))
+            (root / "inference.py").write_text(
+                "import sys\nfrom pathlib import Path\nfrom pretty_midi import PrettyMIDI\n"
+                "inp = Path(sys.argv[sys.argv.index('--input') + 1])\n"
+                "assert [n.pitch for n in PrettyMIDI(str(inp)).instruments[0].notes] == [53]\n"
+                "out = Path(sys.argv[sys.argv.index('--output') + 1])\n"
+                "(out / 'notes.txt').write_text('0.00 N_N_N\\n1.00 G_D7_F\\n')\n")
+            run(path, root, root, sys.executable)
+            rows = model_candidates(path, "test", .4, 3.2, trans)
+            self.assertEqual([(r["start"], r["label"]) for r in rows], [(.4, "G:7/F")])
+            structure.write_text("{}")
+            self.assertEqual(model_candidates(path, "test", .4, 3.2, trans), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -65,7 +65,7 @@ def esc(s):
 
 
 def score_review(chords_path, doc, voices, playable, tr):
-    from score_evidence import (chord_components, step_motion, symbolic_candidates,
+    from score_evidence import (chord_components, model_candidates, step_motion, symbolic_candidates,
                                 transcription_for, voice_check)
 
     digest = doc.get("song", {}).get("source_sha256")
@@ -117,6 +117,8 @@ def score_review(chords_path, doc, voices, playable, tr):
         if peers and chord_components(peers[0]["label"]) != chord_components(label):
             harmony_rows.append(row(start, end, label, " / ".join(p["label"] for p in peers)))
 
+    bachi_rows = [row(c["start"], c["end"], "BACHI", c["label"] or c["raw_label"])
+                  for c in model_candidates(chords_path, digest, 0., float("inf"), trans)]
     melody = voices.get("melody", {}).get("notes", []) if voices.get("source_sha256") == digest else []
     motion_rows = [row(c["start"], c["resolution"], c["label"],
                        " → ".join(map(pitch, c["midi"])) + " · " + tr("4→3 motion", "四度走向三度"))
@@ -124,6 +126,7 @@ def score_review(chords_path, doc, voices, playable, tr):
     contents = [
         group(tr("Vocal gaps and pitch conflicts", "人声漏音与音高冲突"), voice_rows, is_open=True),
         group(tr("Chords suggested by the transcribed notes", "转写音符给出的和弦备选"), harmony_rows),
+        group(tr("BACHI predictions", "BACHI 和弦候选"), bachi_rows),
         group(tr("Possible 4→3 voice motion", "同声部四度走向三度的候选"), motion_rows),
     ]
     if not any(contents):

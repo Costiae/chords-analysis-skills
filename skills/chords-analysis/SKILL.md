@@ -361,6 +361,8 @@ All remote weights go through `scripts/models.py` + `models/manifest.json`:
    absent from the transcription. Compare them to the original mix. The packet also
    includes note-derived chord candidates and possible same-voice step motion.
    Treat a 4→3 candidate as a suspension hypothesis and check preparation and bass.
+   When BACHI is installed locally, run `bachi_evidence.py` on the chord analysis
+   to add separate symbolic model estimates from the same transcribed notes.
    Use `--align-repeats` to retrieve evidence from the corresponding beat in other
    occurrences. The queried beats are excluded from alignment scoring. Check local
    differences, including root, quality, and bass after undoing transposition, and
