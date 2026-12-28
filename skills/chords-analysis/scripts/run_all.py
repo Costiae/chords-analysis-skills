@@ -120,6 +120,9 @@ def main():
                     help="即使 BTC 生效也跑 01d 的扩展语汇(9/11/13/变化音)")
     ap.add_argument("--harmony-review", action="store_true",
                     help="用原录音复核整曲和弦并生成独立的试听稿")
+    ap.add_argument("--bachi-checkout", type=Path, help="BACHI 源码目录")
+    ap.add_argument("--bachi-checkpoint", type=Path, help="BACHI 权重目录")
+    ap.add_argument("--bachi-python", help="BACHI 环境 Python 的路径")
     ap.add_argument("--transcription-profile", choices=["auto", "mix", "standard", "detailed"], default="auto",
                     help="auto 按配器选择 (默认)；mix 转写原音；standard 四源；detailed 六源")
     ap.add_argument("--transcription-mscz", action="store_true",
@@ -136,6 +139,8 @@ def main():
     ap.add_argument("--omr-bin", type=Path, help="识别 PDF 或图片谱面的 Audiveris 可执行文件")
     add_language_argument(ap)
     args = ap.parse_args()
+    if bool(args.bachi_checkout) != bool(args.bachi_checkpoint) or (args.bachi_python and not args.bachi_checkout):
+        ap.error("Supply --bachi-checkout and --bachi-checkpoint together")
     language_options = ["--lang", args.lang]
     tr = translator(args.lang)
     skip = {s.strip() for s in args.skip.split(",") if s.strip()}
@@ -241,6 +246,12 @@ def main():
                 str(SCRIPTS / "band_score.py"), "prepare", str(chords),
                 "--output", str(chords.with_name(f"{stem}.band-evidence.json"))])
         chords_path = Path(args.outdir) / f"{stem}.chords.json"
+        if args.bachi_checkout and layers["format"]:
+            python_override = ["--python", args.bachi_python] if args.bachi_python else []
+            layers["bachi"] = run("BACHI (transcribed notes)", [
+                str(SCRIPTS / "bachi_evidence.py"), str(chords_path),
+                "--checkout", str(args.bachi_checkout), "--checkpoint", str(args.bachi_checkpoint),
+                *python_override])
         layers["summary"] = run("03_summarize", [str(SCRIPTS / "03_summarize.py"), str(chords_path),
                                                  *language_options])
         json_only = ["--json-only"] if "map" not in skip else []

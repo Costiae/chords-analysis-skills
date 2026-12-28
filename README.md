@@ -91,6 +91,8 @@ Open **Review** in the bundle to inspect disagreements between measured vocal pi
 
 Use `cross_verify.py track.chords.json START END --voice-check --pitches 59 60` to inspect the vocal stem and probe the original mix. Add `--align-repeats` to compare root, quality, and bass in aligned occurrences after accounting for transposition.
 
+With [BACHI](https://github.com/AndyWeasley2004/BACHI_Chord_Recognition) and a checkpoint installed locally, pass `--bachi-checkout PATH --bachi-checkpoint PATH --bachi-python PATH` to `run_all.py`. For an existing transcription, run `bachi_evidence.py track.chords.json --checkout PATH --checkpoint PATH --python PATH` and rebuild the player. The model uses transcribed notes and the beat grid and adds candidates to the review.
+
 - The default `auto` profile uses local YAMNet evidence to select original-audio, four-source, or six-source transcription. Override it with `--transcription-profile mix|standard|detailed`. Use `--skip stems` to keep the original mix for transcription. The beat model may still use internal separation.
 - Add `--reduce-accompaniment-bleed` with detailed separation to compare the original guitar and piano stems with their spill-reduced versions. Use `--adtof-bin PATH` or `ADTOF_BIN` to include five-class drum candidates and a separate `*.drums.midi` on the recording timeline.
 - New multitrack playback MIDI uses the aligned stems and FFmpeg to match each instrument's relative loudness. Use `transcription_score.py --performance-midi take.mid --balance-stems` to recalibrate an existing take with its matching transcription and stems. `*.mix-balance.json` records reference levels and per-channel volume settings.

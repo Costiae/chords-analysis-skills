@@ -7,7 +7,7 @@ import subprocess
 
 from harmony import canonical_quality, label_pitch_classes, parse_label, pc_index, pc_name, QUALITY_INTERVALS
 from separation import source_id
-from score_evidence import compare_harmony, step_motion, symbolic_candidates, voice_check
+from score_evidence import compare_harmony, model_candidates, step_motion, symbolic_candidates, voice_check
 
 
 def overlapping(rows, start, end):
@@ -153,6 +153,7 @@ def inspect(path, start, end):
             "note_estimates": layers, "comparisons": comparisons, "no_chord_claims": no_chord_claims,
             "score_evidence": {
                 "symbolic_chord_candidates": symbolic_candidates(trans.get("notes", []), start, end),
+                "bachi_candidates": model_candidates(path, digest, start, end, trans),
                 "melody_step_motion": step_motion(
                     voices.get("melody", {}).get("notes", []), doc["chords"], start, end),
             },

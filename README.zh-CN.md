@@ -91,6 +91,8 @@ SCRIPTS=skills/chords-analysis/scripts
 
 用 `cross_verify.py 曲目.chords.json 起始秒 结束秒 --voice-check --pitches 59 60` 查询同窗的人声测量和原曲频点。加 `--align-repeats` 可比较对应重复段，并在移调归一后对照根音、性质及低音。
 
+若已安装 [BACHI](https://github.com/AndyWeasley2004/BACHI_Chord_Recognition) 及权重，可在 `run_all.py` 加 `--bachi-checkout 路径 --bachi-checkpoint 路径 --bachi-python 解释器路径`。已有转写可直接运行 `bachi_evidence.py 曲目.chords.json --checkout 路径 --checkpoint 路径 --python 解释器路径`，然后重新生成播放器。模型读取转写音符和节拍网格，结果作为谱面复核候选。
+
 - 默认的 `auto` 模式使用本地 YAMNet 证据，在原音、四源和六源转写之间选择。可用 `--transcription-profile mix|standard|detailed` 手动指定。`--skip stems` 保留原音用于转写，节拍模型仍可能在内部使用分离。
 - 详细分轨时可加 `--reduce-accompaniment-bleed`，对照钢琴与吉他原分轨和减串音版本。用 `--adtof-bin PATH` 或 `ADTOF_BIN` 加入五类鼓点候选，并导出与录音对齐的独立 `*.drums.midi`。
 - 生成多轨回放 MIDI 时，用 FFmpeg 测量对齐分轨并匹配乐器间的相对响度。已有原时值 MIDI 可配合同一录音的转写和分轨，使用 `transcription_score.py --performance-midi take.mid --balance-stems` 重新校准。`*.mix-balance.json` 记录分轨测量值与各轨音量设置。
