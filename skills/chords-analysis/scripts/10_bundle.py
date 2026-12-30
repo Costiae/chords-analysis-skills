@@ -217,6 +217,12 @@ def report_html(text):
         if heading:
             level = len(heading[1]) + 1
             blocks.append(f"<h{level}>{inline(heading[2])}</h{level}>")
+        elif line.startswith("> "):
+            rows = [line[2:].strip()]
+            while i < len(lines) and lines[i].strip().startswith("> "):
+                rows.append(lines[i].strip()[2:].strip())
+                i += 1
+            blocks.append("<blockquote>" + " ".join(inline(row) for row in rows) + "</blockquote>")
         elif line.startswith("- "):
             rows = [line[2:]]
             while i < len(lines) and lines[i].startswith("- "):
@@ -363,26 +369,139 @@ def render(tracks, title, outdir, *, lang=None):
 <html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(title)}</title>
 <style>
-:root{{font:15px/1.55 system-ui,sans-serif;color:#182c31;background:#eef3f2}}
-body{{margin:0}} header{{background:#fff;border-bottom:1px solid #cfddd9;padding:12px clamp(12px,3vw,30px)}}
-h1{{font-size:1.25rem;margin:0}}.track-picker{{font-weight:650}}select{{font:inherit;margin-left:6px;padding:4px 8px}}
-.summary{{display:block;color:#486466;font-size:.85rem;margin:3px 0 8px}}
-.actions{{display:flex;align-items:center;gap:10px;flex-wrap:wrap}}nav{{display:flex;flex-wrap:wrap;gap:5px}}
-a{{color:#0d5965;text-underline-offset:3px}}nav a{{padding:4px 10px;text-decoration:none;border-radius:6px}}
-nav a[aria-current="page"]{{color:#fff;background:#196670}}[hidden]{{display:none!important}}
-.more{{position:relative;z-index:2}}summary{{cursor:pointer}}.more-content{{position:fixed;z-index:3;right:clamp(12px,3vw,30px);
-width:min(29rem,88vw);max-height:70vh;overflow:auto;background:#fff;padding:11px 16px;border-radius:8px;
-border:1px solid #c3d5d3;box-shadow:0 7px 24px #0f26252a}}
-.more-content h3{{font-size:.85rem;margin:9px 0 4px}}.more-content ul{{list-style:none;padding:0;margin:0}}
-.more-content li{{padding:3px 0}}.more-content li a{{margin-right:10px}}
-main{{min-height:70vh}}iframe{{width:100%;height:calc(100dvh - 130px);min-height:420px;border:0;background:#fff}}
-.report{{max-width:880px;margin:12px auto;background:#fff;padding:18px clamp(12px,3vw,30px);overflow:auto}}
-.report th,.report td{{padding:4px 8px;border-bottom:1px solid #d5dedc;text-align:left}}
-.external{{font-size:.8rem;margin-left:auto}}
-@media(max-width:620px){{.external{{margin-left:0}}}}
+:root{{
+  color-scheme:light;
+  --bg:#f6f4ef;--surface:#ffffff;--surface-2:#f0ede6;--surface-hover:#e7e2d8;
+  --ink:#18181b;--ink-2:#52525b;--ink-3:#71717a;
+  --line:#e4e0d8;--line-strong:#cfc9bc;
+  --accent:#0f5c52;--accent-hover:#0b4840;--accent-soft:#e3f1ee;--accent-border:#96c9bf;
+  --shadow-sm:0 1px 2px rgba(24,24,27,.05);
+  --shadow-lg:0 14px 36px rgba(24,24,27,.12),0 2px 6px rgba(24,24,27,.06);
+  --font-sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Noto Sans SC","Segoe UI",sans-serif;
+  --font-serif:"Iowan Old Style","New York","Songti SC","Noto Serif SC",Georgia,serif;
+  --font-mono:"SF Mono",ui-monospace,"JetBrains Mono",Menlo,Consolas,monospace;
+  font:15px/1.6 var(--font-sans);color:var(--ink);background:var(--bg);
+}}
+*{{box-sizing:border-box}}
+body{{margin:0;min-height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased}}
+header{{
+  position:sticky;top:0;z-index:20;
+  background:rgba(255,255,255,.92);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  border-bottom:1px solid var(--line);box-shadow:var(--shadow-sm);
+  padding:12px clamp(16px,3vw,32px);
+  display:flex;flex-direction:column;gap:8px;
+}}
+.header-top{{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:30px}}
+.header-top>h1{{
+  font-family:var(--font-serif);font-size:clamp(1.2rem,2.2vw,1.42rem);
+  font-weight:700;letter-spacing:-.02em;margin:0;color:var(--ink);line-height:1.25;
+}}
+.track-picker{{display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:.9rem;color:var(--ink-2)}}
+select{{
+  font:600 .92rem/1.3 var(--font-sans);color:var(--ink);
+  background:var(--surface);border:1px solid var(--line-strong);border-radius:8px;
+  padding:6px 12px;cursor:pointer;box-shadow:var(--shadow-sm);
+  transition:border-color .15s,box-shadow .15s;
+}}
+select:hover{{border-color:var(--accent)}}
+select:focus-visible,a:focus-visible,summary:focus-visible{{outline:2px solid var(--accent);outline-offset:2px}}
+.track{{flex:1 1 100%;display:flex;flex-direction:column;gap:8px}}
+.summary{{
+  display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;
+  color:var(--ink-2);font-family:var(--font-mono);font-size:.79rem;
+  letter-spacing:-.01em;margin:0;
+}}
+.actions{{display:flex;align-items:center;gap:10px;flex-wrap:wrap}}
+nav{{
+  display:inline-flex;flex-wrap:wrap;gap:3px;padding:3px;
+  background:var(--surface-2);border:1px solid var(--line);border-radius:10px;
+}}
+a{{color:var(--accent);text-decoration-thickness:1px;text-underline-offset:3px;transition:color .15s,background .15s}}
+a:hover{{color:var(--accent-hover)}}
+nav a{{
+  padding:6px 13px;text-decoration:none;border-radius:7px;
+  font-size:.87rem;font-weight:550;color:var(--ink-2);line-height:1.3;
+  transition:background .15s,color .15s,box-shadow .15s;
+}}
+nav a:hover{{background:rgba(255,255,255,.72);color:var(--ink)}}
+nav a[aria-current="page"]{{
+  color:#fff;background:var(--accent);font-weight:600;
+  box-shadow:0 1px 3px rgba(15,92,82,.28);
+}}
+[hidden]{{display:none!important}}
+.more{{position:relative;z-index:25}}
+.more summary{{
+  list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:6px;
+  padding:6px 12px;border-radius:8px;font-size:.86rem;font-weight:550;color:var(--ink-2);
+  background:var(--surface);border:1px solid var(--line-strong);box-shadow:var(--shadow-sm);
+  transition:background .15s,border-color .15s,color .15s;
+}}
+.more summary::-webkit-details-marker{{display:none}}
+.more summary::after{{content:"▾";font-size:.75em;opacity:.7;transition:transform .15s}}
+.more[open] summary{{background:var(--accent-soft);border-color:var(--accent-border);color:var(--accent)}}
+.more[open] summary::after{{transform:rotate(180deg)}}
+.more summary:hover{{background:var(--surface-2);color:var(--ink)}}
+.more-content{{
+  position:absolute;z-index:40;left:0;top:calc(100% + 8px);
+  width:min(30rem,calc(100vw - 32px));max-height:70vh;overflow:auto;
+  background:var(--surface);padding:14px 18px 16px;border-radius:14px;
+  border:1px solid var(--line);box-shadow:var(--shadow-lg);
+}}
+.more-content h3{{
+  font-size:.74rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;
+  color:var(--ink-3);margin:14px 0 6px;padding-bottom:4px;border-bottom:1px solid var(--line);
+}}
+.more-content h3:first-child{{margin-top:2px}}
+.more-content ul{{list-style:none;padding:0;margin:0}}
+.more-content li{{
+  padding:6px 0;font-size:.88rem;border-bottom:1px dashed var(--line);
+  display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;
+}}
+.more-content li:last-child{{border-bottom:0}}
+.more-content li strong{{color:var(--ink);font-weight:600;margin-right:auto}}
+.more-content li a{{
+  text-decoration:none;padding:2px 8px;border-radius:6px;font-size:.82rem;font-weight:550;
+  background:var(--surface-2);color:var(--accent);
+}}
+.more-content li a:hover{{background:var(--accent-soft)}}
+.external{{
+  font-size:.82rem;font-weight:550;color:var(--ink-2);text-decoration:none;
+  padding:5px 10px;border-radius:7px;border:1px solid transparent;margin-left:auto;
+}}
+.external:hover{{background:var(--surface-2);color:var(--accent);border-color:var(--line)}}
+main{{flex:1;min-height:70vh;display:flex;flex-direction:column}}
+iframe{{width:100%;flex:1;height:calc(100dvh - 122px);min-height:460px;border:0;background:var(--bg)}}
+.report{{
+  width:min(920px,calc(100% - 32px));margin:22px auto 48px;
+  background:var(--surface);border:1px solid var(--line);border-radius:16px;
+  box-shadow:var(--shadow-sm);padding:28px clamp(20px,4vw,42px);overflow:auto;
+}}
+.report h1,.report h2,.report h3{{font-family:var(--font-serif);color:var(--ink);letter-spacing:-.015em}}
+.report h1{{font-size:1.75rem;margin:0 0 12px;padding-bottom:12px;border-bottom:1px solid var(--line)}}
+.report h2{{font-size:1.25rem;margin:28px 0 10px;color:var(--accent)}}
+.report h3{{font-size:1.03rem;margin:20px 0 8px}}
+.report p{{margin:8px 0 12px;color:var(--ink-2)}}
+.report ul{{padding-left:1.35rem;margin:6px 0 14px}}
+.report li{{margin:4px 0}}
+.report code{{
+  font-family:var(--font-mono);font-size:.86em;background:var(--surface-2);
+  color:var(--ink);padding:2px 6px;border-radius:5px;border:1px solid var(--line);
+}}
+.report blockquote{{
+  margin:14px 0;padding:10px 14px;border-left:3px solid var(--accent);
+  background:var(--surface-2);border-radius:0 8px 8px 0;color:var(--ink-2);font-size:.92rem;
+}}
+.report table{{width:100%;border-collapse:collapse;margin:14px 0;font-size:.88rem;font-variant-numeric:tabular-nums}}
+.report th,.report td{{padding:8px 12px;border-bottom:1px solid var(--line);text-align:left}}
+.report th{{background:var(--surface-2);color:var(--ink-2);font-weight:650;font-size:.8rem;letter-spacing:.02em}}
+.report tbody tr:hover{{background:#faf9f6}}
+@media(max-width:620px){{
+  header{{padding:10px 12px}}
+  .external{{margin-left:0}}
+  .report{{width:calc(100% - 16px);margin:12px auto 28px;padding:18px 14px;border-radius:12px}}
+}}
 </style></head><body>
-<header>{selection}{"".join(headers)}
-<a class="external" id="external" target="_blank" rel="noopener" hidden>{tr("Open current view in new tab", "在新标签打开当前视图")}</a>
+<header><div class="header-top">{selection}<a class="external" id="external" target="_blank" rel="noopener" hidden>{tr("Open current view in new tab", "在新标签打开当前视图")}</a></div>{"".join(headers)}
 </header>
 <main><iframe id="viewer" title="{tr('Current analysis view', '当前分析视图')}" allow="autoplay" hidden></iframe>
 {"".join(reports)}</main>
@@ -392,7 +511,11 @@ const frame = document.getElementById('viewer');
 const external = document.getElementById('external');
 const tracks = document.getElementById('tracks');
 let current = null;
+function closeMore() {{
+  for (const panel of document.querySelectorAll('details.more[open]')) panel.open = false;
+}}
 function openView(link) {{
+  closeMore();
   if (current) current.removeAttribute('aria-current');
   link.setAttribute('aria-current','page');
   current = link;
@@ -404,6 +527,12 @@ function openView(link) {{
   external.hidden = Boolean(pane);
   external.href = link.href;
 }}
+document.addEventListener('click', event => {{
+  if (!event.target.closest('details.more')) closeMore();
+}});
+document.addEventListener('keydown', event => {{
+  if (event.key === 'Escape') closeMore();
+}});
 for (const link of document.querySelectorAll('[data-view]')) {{
   link.addEventListener('click', event => {{
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;

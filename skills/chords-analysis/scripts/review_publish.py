@@ -271,24 +271,52 @@ if (location.protocol === "http:" && location.hostname === "127.0.0.1") {{
     return f'''<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{escape(title)}</title><style>
-:root{{color-scheme:light;font:16px/1.55 ui-sans-serif,system-ui,sans-serif;color:#1b2725;background:#f5f7f4}}
-body{{margin:0}} main{{max-width:1110px;margin:auto;padding:46px 24px 64px}}
-h1{{font-size:clamp(30px,5vw,52px);letter-spacing:-.035em;margin:.18em 0}} h2{{margin:42px 0 10px}}
-h3{{margin:0;font-size:1.12rem}} p{{margin:.65em 0}} small{{color:#526761}}
-a{{color:#086657;text-underline-offset:3px}} nav a,.exports a{{margin-right:12px}}
-.exports{{padding:12px 15px;margin-bottom:14px;background:#e7eeea;border-radius:10px}}
-.cards{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:14px}}
-article{{background:#fff;border:1px solid #dbe5df;border-radius:14px;padding:17px}}
-header,.compare{{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}}
-header span{{font-size:.77rem;font-weight:650;border-radius:12px;padding:3px 8px;white-space:nowrap;background:#edf0ee}}
-header .apply{{background:#d3efdf;color:#154e39}} header .unresolved{{background:#fff1d4;color:#74480b}}
-.compare{{margin-top:13px}} .compare div{{min-width:0;flex:1;background:#f0f4f1;border-radius:8px;padding:8px}}
-.compare strong{{display:block;overflow-wrap:anywhere}} audio{{width:100%;display:block;height:38px;margin:5px 0 10px}}
-details{{margin-top:12px;border-top:1px solid #e2e8e4;padding-top:8px}} summary{{cursor:pointer}}
-.editor{{display:block;margin:8px 0}} select,button{{font:inherit;padding:4px 8px;border-radius:6px}}
-@media(prefers-color-scheme:dark){{:root{{color-scheme:dark;color:#e4ede8;background:#131b18}}a{{color:#8ddfc3}}
-small{{color:#b4c9bd}}article{{background:#1e2a25;border-color:#34463d}}.exports,.compare div{{background:#283a30}}
-header span{{color:#293d33}}}}
+:root{{
+  color-scheme:light;
+  --bg:#f6f4ef;--surface:#ffffff;--surface-2:#f0ede6;
+  --ink:#18181b;--muted:#52525b;--line:#e4e0d8;--line-strong:#cfc9bc;
+  --accent:#0f5c52;--accent-hover:#0b4840;--accent-soft:#e3f1ee;
+  --font-sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Noto Sans SC","Segoe UI",sans-serif;
+  --font-serif:"Iowan Old Style","New York","Songti SC","Noto Serif SC",Georgia,serif;
+  --font-mono:"SF Mono",ui-monospace,"JetBrains Mono",Menlo,Consolas,monospace;
+  font:15.5px/1.6 var(--font-sans);color:var(--ink);background:var(--bg);
+}}
+*{{box-sizing:border-box}}
+body{{margin:0;-webkit-font-smoothing:antialiased}}
+main{{max-width:1140px;margin:auto;padding:38px clamp(18px,3.5vw,32px) 68px}}
+h1{{font-family:var(--font-serif);font-size:clamp(28px,4.5vw,42px);letter-spacing:-.025em;margin:0 0 8px;line-height:1.18}}
+h2{{font-family:var(--font-serif);font-size:1.45rem;margin:40px 0 12px;padding-bottom:8px;border-bottom:1px solid var(--line)}}
+h3{{margin:0;font-size:1.05rem;font-weight:650}}
+p{{margin:.6em 0;color:var(--muted)}}
+small{{color:var(--muted);font-family:var(--font-mono);font-size:.82rem}}
+a{{color:var(--accent);text-underline-offset:3px;font-weight:550}}
+a:hover{{color:var(--accent-hover)}}
+nav{{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0 24px}}
+nav a{{text-decoration:none;padding:6px 12px;border-radius:8px;background:var(--surface);border:1px solid var(--line);font-size:.88rem;box-shadow:0 1px 2px rgba(24,24,27,.04)}}
+nav a:hover{{background:var(--accent-soft);border-color:#96c9bf}}
+.exports{{display:flex;flex-wrap:wrap;gap:8px 14px;padding:12px 16px;margin-bottom:16px;background:var(--surface-2);border:1px solid var(--line);border-radius:12px;font-size:.9rem}}
+.exports a{{text-decoration:none;padding:3px 9px;border-radius:6px;background:var(--surface);border:1px solid var(--line)}}
+.exports a:hover{{background:var(--accent-soft)}}
+.cards{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:16px}}
+article{{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:18px 20px;box-shadow:0 2px 8px rgba(24,24,27,.05)}}
+header,.compare{{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}}
+header span{{font-size:.76rem;font-weight:650;border-radius:999px;padding:3px 10px;white-space:nowrap;background:var(--surface-2);color:var(--muted);border:1px solid var(--line)}}
+header .apply{{background:#dcfce7;color:#155e3b;border-color:#a7f3d0}}
+header .unresolved{{background:#fef3c7;color:#92400e;border-color:#fde68a}}
+.compare{{margin-top:14px}}
+.compare div{{min-width:0;flex:1;background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:10px 12px}}
+.compare strong{{display:block;font-family:var(--font-mono);font-size:.95rem;overflow-wrap:anywhere;color:var(--ink)}}
+audio{{width:100%;display:block;height:38px;margin:8px 0 10px}}
+details{{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}}
+summary{{cursor:pointer;font-weight:550;font-size:.9rem;color:var(--accent)}}
+.editor{{display:block;margin:10px 0}}
+select,button{{font:550 13.5px/1.2 var(--font-sans);padding:6px 12px;border-radius:8px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);cursor:pointer}}
+button:hover{{background:var(--surface-2)}}
+@media(prefers-color-scheme:dark){{
+  :root{{color-scheme:dark;--bg:#131615;--surface:#1c2120;--surface-2:#252c2a;--ink:#ecece8;--muted:#a8b3ae;--line:#2f3835;--line-strong:#3f4a46;--accent:#5ec4b2;--accent-hover:#7dd4c4;--accent-soft:#1d3530}}
+  header .apply{{background:#143a2b;color:#86efac;border-color:#1f5741}}
+  header .unresolved{{background:#422c10;color:#fcd34d;border-color:#694518}}
+}}
 </style><main><h1>{escape(title)}</h1><p>对照初判、原音与复核结论。复核稿用于试听比较，含 AI 拟议的和弦修订。</p>
 <nav>{"".join(f'<a href="#{t["slug"]}">{escape(t["title"])}</a>' for t in tracks)}
 <a href="review.json">修订记录</a></nav>{evaluation}{controls}{"".join(track_html)}{behavior}</main></html>'''

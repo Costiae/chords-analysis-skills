@@ -38,7 +38,8 @@ class BundleViewsTest(unittest.TestCase):
             self.assertNotIn("harmony-review", {entry["suffix"] for entry in tracks[1]["files"]})
 
     def test_report_escapes_markup_and_keeps_tables(self):
-        page = bundle.report_html("| Key | Evidence |\n|---|---|\n| A | <script> |")
+        page = bundle.report_html("> Note with **bold**\n\n| Key | Evidence |\n|---|---|\n| A | <script> |")
+        self.assertIn("<blockquote>Note with <strong>bold</strong></blockquote>", page)
         self.assertIn("<th>Key</th>", page)
         self.assertIn("<td>&lt;script&gt;</td>", page)
 

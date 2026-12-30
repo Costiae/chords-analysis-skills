@@ -91,16 +91,60 @@ def apply_edits(original, patch):
 PAGE = Template(r"""<!doctype html><html lang="$lang"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title>
 <style>
-:root{color-scheme:light;--paper:#f7f6f2;--ink:#232722;--muted:#505e53;--line:#d8ded3;--accent:#214f43}
-*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+:root{
+  color-scheme:light;
+  --paper:#f6f4ef;--surface:#ffffff;--surface-2:#f0ede6;
+  --ink:#18181b;--muted:#52525b;--line:#e4e0d8;--line-strong:#cfc9bc;
+  --accent:#0f5c52;--accent-hover:#0b4840;--accent-soft:#e3f1ee;
+  --font-sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Noto Sans SC","Segoe UI",sans-serif;
+  --font-serif:"Iowan Old Style","New York","Songti SC","Noto Serif SC",Georgia,serif;
+  --font-mono:"SF Mono",ui-monospace,"JetBrains Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.6 var(--font-sans);-webkit-font-smoothing:antialiased}
 [hidden]{display:none!important}
-main{max-width:1100px;margin:auto;padding:2rem 1.2rem}h1,h2,h3{line-height:1.25}h1{font-family:Georgia,serif;font-size:clamp(1.9rem,5vw,3.3rem);margin:.4rem 0 1rem}h2,h3{margin:0 0 .8rem}
-p{margin:.4rem 0 1rem;color:var(--muted)}.toolbar{display:flex;gap:.8rem;align-items:center;flex-wrap:wrap;margin-bottom:1rem}
-audio{width:min(100%,480px)}select,button,input{font:inherit;color:inherit;border:1px solid var(--line);border-radius:5px;padding:.32rem .6rem;background:#fff}button{cursor:pointer}button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
-.columns{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:1rem;margin:1.2rem 0}section{background:#fff;border:1px solid var(--line);border-radius:8px;padding:1rem}ul{padding-left:1.15rem}li{margin:.4rem 0}
-table{width:100%;border-collapse:collapse}th,td{text-align:left;border-bottom:1px solid var(--line);padding:.35rem .5rem}td input{width:min(12rem,100%)}.notes{overflow:auto}small{color:var(--muted)}
+main{max-width:1120px;margin:auto;padding:28px clamp(16px,3vw,32px) 56px}
+h1,h2,h3{line-height:1.25;letter-spacing:-.015em}
+h1{font-family:var(--font-serif);font-size:clamp(1.7rem,4vw,2.5rem);margin:0 0 18px;padding-bottom:14px;border-bottom:1px solid var(--line)}
+h2{font-family:var(--font-serif);font-size:1.25rem;margin:0 0 6px}
+h3{font-size:.82rem;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--accent);margin:0 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+p{margin:.4rem 0 1rem;color:var(--muted);font-size:.93rem}
+.toolbar{
+  display:flex;gap:10px 12px;align-items:center;flex-wrap:wrap;
+  margin-bottom:14px;padding:12px 16px;background:var(--surface);
+  border:1px solid var(--line);border-radius:12px;box-shadow:0 1px 3px rgba(24,24,27,.04);
+}
+.toolbar label{display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:.9rem;color:var(--muted)}
+audio{width:min(100%,440px);height:38px}
+select,button,input{
+  font:550 13.5px/1.25 var(--font-sans);color:var(--ink);
+  border:1px solid var(--line-strong);border-radius:8px;padding:7px 12px;background:var(--surface);
+  box-shadow:0 1px 2px rgba(24,24,27,.04);transition:background .15s,border-color .15s,box-shadow .15s;
+}
+input{font-family:var(--font-mono);font-size:13px}
+input:focus,select:focus{border-color:var(--accent);outline:none;box-shadow:0 0 0 3px rgba(15,92,82,.14)}
+button{cursor:pointer}
+button:hover{background:var(--surface-2)}
+button.primary{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:600;box-shadow:0 1px 3px rgba(15,92,82,.25)}
+button.primary:hover{background:var(--accent-hover);border-color:var(--accent-hover)}
+#status{font-family:var(--font-mono);font-size:12.5px;color:var(--accent);min-height:1.2em}
+.columns{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin:18px 0}
+section{
+  background:var(--surface);border:1px solid var(--line);border-radius:14px;
+  padding:16px 18px;box-shadow:0 1px 3px rgba(24,24,27,.04);
+}
+ul{padding-left:1.15rem;margin:0}
+li{margin:.42rem 0;font-size:.9rem;color:var(--ink)}
+table{width:100%;border-collapse:collapse;font-size:.9rem;font-variant-numeric:tabular-nums;margin-bottom:14px}
+th,td{text-align:left;border-bottom:1px solid var(--line);padding:8px 10px}
+th{background:var(--surface-2);color:var(--muted);font-size:.78rem;font-weight:650;letter-spacing:.03em}
+tbody tr:hover{background:#faf9f6}
+td input{width:min(13rem,100%);padding:5px 8px}
+.notes{overflow:auto}
+.notes .toolbar{margin:12px 0 0;padding:0;border:0;box-shadow:none;background:transparent}
+small{color:var(--muted)}
 </style><main><h1 id="title"></h1>
-<div class="toolbar"><label>${measure} <select id="bar"></select></label><audio controls preload="metadata"></audio><button id="play" class="primary">${loop}</button></div>
+<div class="toolbar"><label>${measure} <select id="bar"></select></label><button id="prev-bar" type="button" aria-label="Previous measure">‹</button><button id="next-bar" type="button" aria-label="Next measure">›</button><audio controls preload="metadata"></audio><button id="play" class="primary">${loop}</button></div>
 <div class="toolbar" id="anchor-tools" hidden><label>${measure_start} <input id="anchor" type="number" min="0" step="0.001"></label><button id="set-anchor">${apply_anchor}</button><button id="save-anchors">${download_anchors}</button></div>
 <p id="status" role="status"></p>
 <div class="columns" id="findings"></div>
@@ -121,6 +165,9 @@ let anchors=new Map(data.anchors.map(a=>[a.q,a.seconds]));
 const selected=()=>data.bars[+select.value];
 dom('#title').textContent=data.score.title;
 data.bars.forEach((b,i)=>{const n=elem('option',message('measure', {number:b.measure}) + (b.occurrence>1 ? message('occurrence', {number:b.occurrence}) : ''));n.value=i;select.append(n);});
+const prevBtn=dom('#prev-bar'), nextBtn=dom('#next-bar');
+function stepBar(delta){const next=Math.max(0,Math.min(data.bars.length-1,+select.value+delta));if(next!==+select.value){select.value=next;render();}}
+prevBtn.onclick=()=>stepBar(-1); nextBtn.onclick=()=>stepBar(1);
 if(data.audio)audio.src=data.audio; else {audio.hidden=true;dom('#play').hidden=true;}
 dom('#anchor-tools').hidden=!data.audio;
 dom('#apply').hidden = !data.live;
@@ -144,19 +191,21 @@ function render(){
     if(!list.children.length)list.append(elem('li',messages.empty));
     panels.append(box);
   }
-  const summary=elem('section');summary.append(elem('h3',messages.texture));
+  const summary=elem('section'), texList=elem('ul');summary.append(elem('h3',messages.texture),texList);
   const tex=analysis.texture.find(x=>x.measure===b.measure);
   if(tex){const partNames=Object.fromEntries(data.score.parts.map(p=>[p.id,p.name]));
     const text=Object.entries(tex.attacks_by_part).map(([id,n])=>`$${partNames[id]||id} $${n}`);
-    summary.append(elem('p',message('attacks', {count:text.join(' / ')||'0'})));}
+    texList.append(elem('li',message('attacks', {count:text.join(' / ')||'0'})));}
   const q = x=>{const [n,d]=x.split('/').map(Number);return n/(d||1)};
   const begin=q(b.score_start_q), end=begin+q(b.end_q)-q(b.start_q);
   const moves=analysis.pairwise_voice_leading.filter(m=>q(m.at_q)>=begin&&q(m.at_q)<end);
   if(moves.length){const count=Object.create(null);for(const m of moves)count[m.kind]=(count[m.kind]||0)+1;
-    summary.append(elem('p',Object.entries(count).map(([k,n])=>`$${labels[k]||k} $${n}`).join(' / ')));}
+    texList.append(elem('li',Object.entries(count).map(([k,n])=>`$${labels[k]||k} $${n}`).join(' / ')));}
   for(const m of analysis.motives.filter(m=>m.entries.some(e=>q(e.start_q)>=begin&&q(e.start_q)<end)).slice(0,6)){
-    summary.append(elem('p',message('motif', {intervals:m.intervals.join(', '), count:m.entries.length})));
+    texList.append(elem('li',message('motif', {intervals:m.intervals.join(', '), count:m.entries.length})));
   }
+  if(!texList.children.length)texList.append(elem('li',messages.empty));
+  prevBtn.disabled=+select.value<=0; nextBtn.disabled=+select.value>=data.bars.length-1;
   panels.append(summary);
   const body=dom('tbody');body.replaceChildren();
   for(const p of data.score.parts){p.events.forEach((event,i)=>{

@@ -95,18 +95,21 @@ def drum_onsets(path):
 
 
 REVIEW_CSS = """
-.note-overview{padding:16px;color:#263238;background:white}
-.note-overview h1{font-size:18px;margin:0 0 4px}
-.note-overview .meta{color:#546e7a;font-size:12px;margin-bottom:10px}
-.note-overview .legend span{display:inline-block;margin-right:14px;font-size:12px}
-.note-overview .sw{display:inline-block;width:12px;height:12px;border-radius:2px;vertical-align:-2px;margin-right:4px}
-.note-overview .timeline{overflow-x:auto;border:1px solid #d9e0e4;border-radius:6px;margin:6px 0 14px}
-.note-overview table{border-collapse:collapse;font-size:12px}
-.note-overview th,.note-overview td{border-bottom:1px solid #e0e6e9;padding:5px 10px;text-align:left}
-.note-overview th{background:#fafafa;color:#546e7a;font-weight:600}
-.note-overview .note{color:#546e7a;font-size:12px;line-height:1.6}
-.note-overview .sections{overflow-x:auto}
-.note-overview code{background:#f5f5f5;padding:1px 4px;border-radius:3px}
+.note-overview{padding:18px 20px;color:#18181b;background:#ffffff;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Noto Sans SC","Segoe UI",sans-serif}
+.note-overview h1{font-family:"Iowan Old Style","New York","Songti SC",Georgia,serif;font-size:1.3rem;margin:0 0 6px;letter-spacing:-.015em}
+.note-overview .meta{color:#52525b;font-family:"SF Mono",ui-monospace,Menlo,Consolas,monospace;font-size:12px;margin-bottom:12px}
+.note-overview .legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin-bottom:12px;padding:8px 12px;background:#f6f4ef;border:1px solid #e4e0d8;border-radius:10px}
+.note-overview .legend span{display:inline-flex;align-items:center;font-size:12px;color:#3f3f46;font-weight:500}
+.note-overview .sw{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:6px;flex-shrink:0}
+.note-overview .timeline{overflow-x:auto;border:1px solid #e4e0d8;border-radius:10px;margin:8px 0 16px;background:#fff;box-shadow:inset 0 1px 2px rgba(24,24,27,.03)}
+.note-overview .sections{overflow-x:auto;border:1px solid #e4e0d8;border-radius:10px}
+.note-overview table{width:100%;border-collapse:collapse;font-size:12.5px;font-variant-numeric:tabular-nums}
+.note-overview th,.note-overview td{border-bottom:1px solid #ece8e0;padding:8px 12px;text-align:left}
+.note-overview th{background:#f6f4ef;color:#52525b;font-weight:650;font-size:11.5px;letter-spacing:.02em}
+.note-overview tbody tr:last-child td{border-bottom:0}
+.note-overview tbody tr:hover{background:#faf9f6}
+.note-overview .note{color:#71717a;font-size:12px;line-height:1.6;margin:12px 0 0}
+.note-overview code{background:#f0ede6;padding:2px 6px;border-radius:5px;font-family:"SF Mono",ui-monospace,Menlo,Consolas,monospace}
 """
 
 
@@ -303,7 +306,7 @@ def build_html(chords_doc, voices, materials, struct, px, drums=None, *, embedde
     return f"""<!doctype html>
 <html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(song.get('title',''))} · {tr('Review', '人工核对')}</title>
-<style>body{{font-family:"Segoe UI","Microsoft YaHei",sans-serif;margin:0}}{REVIEW_CSS}</style>
+<style>body{{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Noto Sans SC","Segoe UI",sans-serif;margin:0;background:#f6f4ef}}.note-overview{{max-width:1280px;margin:20px auto;border:1px solid #e4e0d8;border-radius:14px;box-shadow:0 2px 10px rgba(24,24,27,.05)}}{REVIEW_CSS}</style>
 </head><body>{content}</body></html>"""
 
 

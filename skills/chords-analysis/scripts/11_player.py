@@ -50,7 +50,7 @@ BASS_TOP, BASS_BOT = 196, 232
 SPACE = 9.0                                # 线距
 HALF = SPACE / 2.0
 HEIGHT = 314
-PLAYHEAD_COLOR = "#e53935"
+PLAYHEAD_COLOR = "#d93829"
 
 SHARP = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 FLAT = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
@@ -480,8 +480,8 @@ def build_page(doc, voices, materials, struct, audio_rel, px, localkeys=None,
                     f'{show}</text>')
             add(f'<title>{esc(n.get("name") or m)} {a:.2f}s · {tr("measured", "测得")} {b-a:.2f}s · {esc(ks)}</title></g>')
 
-    draw_notes(melody, "treble", "#1a237e")
-    draw_notes(bass, "bass", "#1b5e20")
+    draw_notes(melody, "treble", "#1e3a8a")
+    draw_notes(bass, "bass", "#166534")
 
     # 播放头
     add(f'<line id="ph" x1="{LEFT}" y1="0" x2="{LEFT}" y2="{HEIGHT}" stroke="{PLAYHEAD_COLOR}" '
@@ -544,38 +544,97 @@ def build_page(doc, voices, materials, struct, audio_rel, px, localkeys=None,
 <html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(song.get('title',''))} · {tr('Audio-following Player', '跟随播放')}</title>
 <style>
- html,body{{margin:0;height:100%;background:#fafafa;color:#263238;
-   font-family:"Segoe UI","Microsoft YaHei",sans-serif}}
- header{{position:sticky;top:0;z-index:5;background:#fff;border-bottom:1px solid #e0e0e0;
-   padding:8px 14px}}
- h1{{font-size:15px;margin:0 0 6px}}
- .bar{{display:flex;align-items:center;gap:10px;font-size:12px;color:#546e7a}}
- button{{min-width:3.5rem;min-height:32px;border:1px solid #cfd8dc;background:#fff;border-radius:6px;
-   cursor:pointer;font:inherit}}
- button:hover{{background:#f5f5f5}}
- input[type=range]{{flex:1;min-width:0;accent-color:#e53935}}
- .time{{font-variant-numeric:tabular-nums;min-width:96px;text-align:right}}
- .wrap{{overflow-x:auto;overflow-y:hidden;border-bottom:1px solid #e0e0e0;background:#fff;
-   cursor:pointer}}
- .hint{{font-size:12px;color:#546e7a;line-height:1.5;padding:8px 14px}}
- .review{{margin-top:10px;border-top:1px solid #d9e0e4}}
- .review summary{{cursor:pointer;padding:12px 14px;color:#254c6b;font-size:14px;font-weight:600}}
- .review summary:hover{{background:#edf2f6}}
- .evidence p{{padding:0 14px}}
- .evidence-table{{max-height:24rem;overflow:auto;margin:0 14px 12px}}
- .evidence table{{width:100%;border-collapse:collapse;font-size:14px;text-align:left}}
- .evidence th,.evidence td{{padding:6px 10px;border-bottom:1px solid #d9e0e4}}
- .evidence th{{position:sticky;top:0;background:#f4f6f8}}
- .evidence button{{white-space:nowrap}}
- :focus-visible{{outline:2px solid #1565c0;outline-offset:2px}}
- #score .nt{{opacity:.62}}
+ :root{{
+   color-scheme:light;
+   --bg:#f6f4ef;--surface:#ffffff;--surface-2:#f0ede6;--surface-hover:#e7e2d8;
+   --ink:#18181b;--ink-2:#52525b;--ink-3:#71717a;
+   --line:#e4e0d8;--line-strong:#cfc9bc;
+   --accent:#0f5c52;--accent-hover:#0b4840;--accent-soft:#e3f1ee;--accent-border:#96c9bf;
+   --playhead:#d93829;--warn:#b45309;--warn-soft:#fef3c7;
+   --font-sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Noto Sans SC","Segoe UI",sans-serif;
+   --font-serif:"Iowan Old Style","New York","Songti SC","Noto Serif SC",Georgia,serif;
+   --font-mono:"SF Mono",ui-monospace,"JetBrains Mono",Menlo,Consolas,monospace;
+ }}
+ *{{box-sizing:border-box}}
+ html,body{{margin:0;min-height:100%;background:var(--bg);color:var(--ink);
+   font-family:var(--font-sans);-webkit-font-smoothing:antialiased}}
+ header{{
+   position:sticky;top:0;z-index:10;
+   background:rgba(255,255,255,.92);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+   border-bottom:1px solid var(--line);box-shadow:0 1px 3px rgba(24,24,27,.05);
+   padding:12px clamp(14px,2.5vw,26px);
+ }}
+ h1{{font-family:var(--font-serif);font-size:1.08rem;font-weight:700;letter-spacing:-.015em;margin:0 0 8px;color:var(--ink)}}
+ .embedded header h1{{display:none}}
+ .embedded header{{padding:9px clamp(14px,2.5vw,26px)}}
+ .bar{{display:flex;align-items:center;gap:10px 12px;flex-wrap:wrap;font-size:13px;color:var(--ink-2)}}
+ .bar label{{display:inline-flex;align-items:center;gap:6px;cursor:pointer;user-select:none;font-weight:500}}
+ button{{
+   min-width:3.8rem;min-height:34px;padding:6px 13px;
+   border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);
+   border-radius:8px;cursor:pointer;font:550 13px/1.2 var(--font-sans);
+   box-shadow:0 1px 2px rgba(24,24,27,.04);transition:background .15s,border-color .15s,color .15s,transform .08s;
+ }}
+ button:hover{{background:var(--surface-2);border-color:#bdb6a7}}
+ button:active{{transform:translateY(1px)}}
+ #pp{{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600;min-width:4.4rem;
+   box-shadow:0 1px 3px rgba(15,92,82,.26)}}
+ #pp:hover{{background:var(--accent-hover);border-color:var(--accent-hover)}}
+ #open-editor[aria-expanded="true"]{{background:var(--accent-soft);border-color:var(--accent-border);color:var(--accent)}}
+ input[type=range]{{
+   flex:1 1 160px;min-width:100px;height:6px;border-radius:999px;
+   accent-color:var(--playhead);cursor:pointer;
+ }}
+ input[type=checkbox]{{accent-color:var(--accent);width:15px;height:15px;cursor:pointer}}
+ .time{{
+   font-family:var(--font-mono);font-size:12.5px;font-variant-numeric:tabular-nums;
+   min-width:102px;text-align:right;color:var(--ink);background:var(--surface-2);
+   padding:4px 9px;border-radius:6px;border:1px solid var(--line);
+ }}
+ .wrap{{
+   overflow-x:auto;overflow-y:hidden;background:var(--surface);cursor:pointer;
+   border-bottom:1px solid var(--line);box-shadow:inset 0 -1px 0 rgba(24,24,27,.03);
+ }}
+ .wrap::-webkit-scrollbar{{height:10px}}
+ .wrap::-webkit-scrollbar-track{{background:var(--surface-2)}}
+ .wrap::-webkit-scrollbar-thumb{{background:#cbc5b9;border-radius:999px;border:2px solid var(--surface-2)}}
+ .wrap::-webkit-scrollbar-thumb:hover{{background:#aea798}}
+ .hint{{
+   font-size:12.5px;color:var(--ink-3);line-height:1.5;
+   padding:9px clamp(14px,2.5vw,26px);background:var(--bg);
+ }}
+ .review{{
+   margin:12px clamp(12px,2.5vw,24px) 16px;
+   background:var(--surface);border:1px solid var(--line);border-radius:14px;
+   box-shadow:0 1px 3px rgba(24,24,27,.05);overflow:hidden;
+ }}
+ .review summary{{
+   cursor:pointer;padding:13px 18px;color:var(--ink);font-size:14px;font-weight:650;
+   list-style:none;display:flex;align-items:center;justify-content:space-between;
+   background:var(--surface);transition:background .15s;
+ }}
+ .review summary::-webkit-details-marker{{display:none}}
+ .review summary::after{{content:"▾";font-size:12px;color:var(--ink-3);transition:transform .18s}}
+ .review[open] summary{{border-bottom:1px solid var(--line);background:#faf9f6;color:var(--accent)}}
+ .review[open] summary::after{{transform:rotate(180deg);color:var(--accent)}}
+ .review summary:hover{{background:var(--surface-2)}}
+ .evidence p{{padding:10px 18px 0;margin:0 0 10px;font-size:13px;color:var(--ink-2)}}
+ .evidence-table{{max-height:26rem;overflow:auto;margin:0 18px 16px;border:1px solid var(--line);border-radius:10px}}
+ .evidence table{{width:100%;border-collapse:collapse;font-size:13.5px;text-align:left}}
+ .evidence th,.evidence td{{padding:8px 12px;border-bottom:1px solid var(--line)}}
+ .evidence th{{position:sticky;top:0;background:var(--surface-2);color:var(--ink-2);font-size:12px;font-weight:650;letter-spacing:.02em}}
+ .evidence tbody tr:hover{{background:#faf9f6}}
+ .evidence button{{white-space:nowrap;min-height:28px;padding:3px 10px;font-size:12px;font-family:var(--font-mono);color:var(--accent);border-color:var(--accent-border);background:var(--accent-soft)}}
+ .evidence button:hover{{background:var(--accent);color:#fff;border-color:var(--accent)}}
+ :focus-visible{{outline:2px solid var(--accent);outline-offset:2px}}
+ #score .nt{{opacity:.68;transition:opacity .08s}}
  #score .nt.on{{opacity:1}}
- #score .nt.on .head{{fill:#e53935;stroke:#fff}}
- #score .ch{{opacity:.45}}
+ #score .nt.on .head{{fill:var(--playhead);stroke:#fff}}
+ #score .ch{{opacity:.52;transition:opacity .1s}}
  #score .ch.cur{{opacity:1}}
- #score .ch.cur text{{fill:#e53935}}
+ #score .ch.cur text{{fill:var(--playhead);font-weight:700}}
  .wrap.editing #score .ch{{visibility:hidden}}
- .warn{{color:#e65100;font-size:12px;padding:6px 14px}}
+ .warn{{color:var(--warn);background:var(--warn-soft);border-bottom:1px solid #f5d08a;font-size:12.5px;padding:8px clamp(14px,2.5vw,26px);margin:0}}
  {review_css}
 </style></head><body>
 <header>
@@ -596,6 +655,7 @@ def build_page(doc, voices, materials, struct, audio_rel, px, localkeys=None,
 {review_panel}
 {evidence_html}
 <script>
+if(window.self!==window.top) document.documentElement.classList.add('embedded');
 const au=document.getElementById('au'), wrap=document.getElementById('wrap');
 const ph=document.getElementById('ph'), dot=document.getElementById('phdot');
 const seek=document.getElementById('seek'), cur=document.getElementById('cur');

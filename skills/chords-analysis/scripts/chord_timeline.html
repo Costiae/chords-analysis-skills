@@ -1,23 +1,61 @@
 <style>
-.editor-shell { padding:10px 14px; background:#edf2f6; border-bottom:1px solid #c8d4dc; font-size:13px }
-.editor-row { display:flex; flex-wrap:wrap; align-items:center; gap:7px 10px }
-.editor-row + .editor-row { margin-top:8px }
-.editor-row input { font:inherit; border:1px solid #aabcc9; border-radius:5px; padding:6px; width:6rem }
-.editor-row input[type=checkbox] { width:auto }
-.editor-row button { padding:4px 9px }
-.editor-row button:disabled { opacity:.5; cursor:default }
-.editor-status { min-height:1.5em; margin:6px 0 0; color:#314c60 }
-#chord-lane { height:56px; position:relative; background:#e0e8ed; border-bottom:1px solid #b7c8d3 }
-.chord-clip { position:absolute; top:8px; height:39px; background:#3c6b88;
-  color:white; border:1px solid #527086; border-radius:5px; box-sizing:border-box; min-width:1px; overflow:hidden }
-.chord-clip.rest { background:#657783 }
-.chord-clip.playing { background:#235579 }
-.chord-clip.selected { background:#174360; outline:2px solid #ffbf57; z-index:1 }
-.chord-clip .clip-pick { display:block; min-width:0; min-height:0; width:100%; height:100%; text-align:left;
-  color:inherit; background:transparent; border:0; padding:2px 6px; overflow:hidden; white-space:nowrap }
-.chord-clip .edge { position:absolute; right:0; top:0; width:min(7px,35%); min-width:0; height:100%;
-  cursor:ew-resize; touch-action:none; border:0; border-radius:0; background:#fff5 }
-#editor-playhead { position:absolute; top:0; bottom:0; width:2px; background:#b60121; z-index:2; pointer-events:none }
+.editor-shell {
+  padding:12px clamp(14px,2.5vw,26px);
+  background:#f6f4ef;border-bottom:1px solid #e4e0d8;font-size:13px;color:#18181b;
+}
+.editor-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px 10px }
+.editor-row + .editor-row { margin-top:9px; padding-top:9px; border-top:1px dashed #dcd7cc }
+.editor-row label { display:inline-flex; align-items:center; gap:6px; font-weight:550; color:#52525b }
+.editor-row input {
+  font:550 13px/1.2 "SF Mono",ui-monospace,Menlo,Consolas,monospace;
+  color:#18181b;background:#fff;border:1px solid #cfc9bc;border-radius:7px;
+  padding:6px 9px;width:6.6rem;box-shadow:0 1px 2px rgba(24,24,27,.04);
+  transition:border-color .15s,box-shadow .15s;
+}
+.editor-row input:focus { border-color:#0f5c52; outline:none; box-shadow:0 0 0 3px rgba(15,92,82,.15) }
+.editor-row input[type=checkbox] { width:15px; height:15px; padding:0; box-shadow:none; accent-color:#0f5c52 }
+.editor-row button { min-height:32px; padding:5px 11px; border-radius:7px; font-size:12.5px }
+.editor-row button:disabled { opacity:.48; cursor:default; transform:none }
+#edit-save { background:#0f5c52; color:#fff; border-color:#0f5c52; font-weight:600 }
+#edit-save:disabled { background:#9ab5b0; border-color:#9ab5b0; color:#f6faf9; opacity:.78 }
+#edit-save:hover:not(:disabled) { background:#0b4840; border-color:#0b4840 }
+.editor-status {
+  min-height:1.4em; margin:8px 0 0; font-size:12.5px; font-weight:500;
+  color:#0f5c52; font-family:"SF Mono",ui-monospace,Menlo,Consolas,monospace;
+}
+#chord-lane {
+  height:60px; position:relative; min-width:100%;
+  background:linear-gradient(180deg,#1d2428 0%,#161c20 100%);
+  border-bottom:1px solid #2b353c; box-shadow:inset 0 2px 6px rgba(0,0,0,.22);
+}
+.chord-clip {
+  position:absolute; top:9px; height:42px;
+  background:linear-gradient(180deg,#1b7064 0%,#13594f 100%);
+  color:#f4faf8; border:1px solid rgba(255,255,255,.16); border-radius:7px;
+  box-sizing:border-box; min-width:1px; overflow:hidden;
+  box-shadow:0 2px 5px rgba(0,0,0,.24); transition:filter .12s,background .12s;
+}
+.chord-clip:hover { filter:brightness(1.08) }
+.chord-clip.rest { background:linear-gradient(180deg,#3d4850 0%,#2f383f 100%); color:#cbd5db }
+.chord-clip.playing { background:linear-gradient(180deg,#0f8676 0%,#0c6c5f 100%); box-shadow:0 0 0 1px #5eead4 inset,0 2px 8px rgba(15,134,118,.38) }
+.chord-clip.selected { background:linear-gradient(180deg,#0c5b50 0%,#09463d 100%); outline:2px solid #f59e0b; outline-offset:-1px; z-index:2 }
+.chord-clip .clip-pick {
+  display:block; min-width:0; min-height:0; width:100%; height:100%; text-align:left;
+  color:inherit; background:transparent; border:0; box-shadow:none;
+  padding:2px 10px 2px 6px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  font:600 12px/1.2 "SF Mono",ui-monospace,Menlo,Consolas,monospace; letter-spacing:-.01em;
+}
+.chord-clip .clip-pick:hover { background:transparent }
+.chord-clip .edge {
+  position:absolute; right:0; top:0; width:min(8px,35%); min-width:0; height:100%;
+  cursor:ew-resize; touch-action:none; border:0; border-radius:0;
+  background:linear-gradient(90deg,transparent,rgba(255,255,255,.32));
+}
+.chord-clip .edge:hover { background:rgba(245,158,11,.7) }
+#editor-playhead {
+  position:absolute; top:0; bottom:0; width:2px; background:#ef4444;
+  box-shadow:0 0 6px rgba(239,68,68,.65); z-index:3; pointer-events:none;
+}
 </style>
 <script>
 (function () {
