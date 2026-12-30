@@ -308,8 +308,9 @@ def main():
         "chords": chords,
     }
     stem = Path(args.raw_json).stem.removesuffix(".raw")
+    from pipeline_io import atomic_write_json
     dest = Path(args.outdir) / f"{stem}.quality.json"
-    dest.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_json(dest, doc)
     print(f"quality: {len(chords)} chords analyzed, {len(changed)} upgraded "
           f"({len(changed)/max(1,len(chords)):.0%}) -> {dest}")
     for c in changed[:8]:

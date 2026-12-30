@@ -90,6 +90,70 @@ class InstrumentationTest(unittest.TestCase):
             report = json.loads((root / "band.instrumentation.json").read_text())
             self.assertEqual(report["routing"]["stems"], list(instrumentation.DETAILED_STEMS))
 
+    def test_audio_model_disables_optional_modules_and_supports_piano_solo_and_include(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            audio = root / "piano.wav"
+            audio.touch()
+            calls = []
+
+            def run(label, args):
+                calls.append((label, args))
+                if Path(args[0]).name == "01e_transcribe.py":
+                    (root / "piano.transcription.json").write_text("{}")
+                return True
+
+            argv = ["run_all.py", str(audio), "--outdir", directory,
+                    "--audio-model", "--piano-solo", "--lang", "en"]
+            with patch.object(run_all, "analyze_instrumentation",
+                              side_effect=AssertionError("YAMNet should not run")), \
+                    patch.object(run_all, "run", side_effect=run), \
+                    patch.object(sys, "argv", argv):
+                run_all.main()
+
+            scripts = {Path(args[0]).name: args for _, args in calls if args}
+            self.assertFalse((root / "piano.instrumentation.json").exists())
+            for skipped in ("01c_voices.py", "01d_quality.py", "03_summarize.py",
+                            "07_sections.py", "score_workbench.py"):
+                self.assertNotIn(skipped, scripts)
+            for kept in ("01_extract.py", "01b_structure.py", "01e_transcribe.py",
+                         "02_format.py", "06_local_keys.py", "04_map.py",
+                         "08_score.py", "transcription_score.py", "11_player.py", "10_bundle.py"):
+                self.assertIn(kept, scripts)
+            self.assertNotIn("--instrumentation", scripts["02_format.py"])
+            self.assertIn("--piano-layout", scripts["transcription_score.py"])
+            self.assertNotIn("--no-rhythm-snap", scripts["transcription_score.py"])
+            self.assertEqual(scripts["01e_transcribe.py"][scripts["01e_transcribe.py"].index("--profile") + 1],
+                             "mix")
+
+    def test_audio_model_include_re_enables_optional_modules(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            audio = root / "band.wav"
+            audio.touch()
+            calls = []
+
+            def run(label, args):
+                calls.append((label, args))
+                return True
+
+            argv = ["run_all.py", str(audio), "--outdir", directory,
+                    "--audio-model", "--include", "materials,summary",
+                    "--transcription-profile", "detailed", "--lang", "en"]
+            with patch.object(run_all, "analyze_instrumentation",
+                              side_effect=AssertionError("YAMNet should not run")), \
+                    patch.object(run_all, "run", side_effect=run), \
+                    patch.object(sys, "argv", argv):
+                run_all.main()
+
+            scripts = {Path(args[0]).name: args for _, args in calls if args}
+            self.assertIn("07_sections.py", scripts)
+            self.assertIn("03_summarize.py", scripts)
+            self.assertNotIn("score_workbench.py", scripts)
+            self.assertIn("--materials", scripts["04_map.py"])
+            self.assertEqual(scripts["01e_transcribe.py"][scripts["01e_transcribe.py"].index("--profile") + 1],
+                             "detailed")
+
 
 if __name__ == "__main__":
     unittest.main()

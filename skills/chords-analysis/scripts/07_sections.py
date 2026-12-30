@@ -494,16 +494,16 @@ def process(chords_path: Path, voices_path: Optional[Path], outdir: Path, thresh
     groups = cluster(segs, threshold=threshold)
     pcs = pre_chorus_candidates(segs)
 
+    from pipeline_io import atomic_write_json, atomic_write_text
     name = chords_path.name.replace(".chords.json", "")
     if not json_only:
-        (outdir / f"{name}.materials.md").write_text(
-            build_md(song, segs, groups, pcs, lang=lang), encoding="utf-8")
+        atomic_write_text(outdir / f"{name}.materials.md",
+                          build_md(song, segs, groups, pcs, lang=lang))
     payload = {"schema": "materials-v1", "source_sha256": song.get("source_sha256"), "threshold": threshold,
                "segments": segs,
                "materials": [{"id": g["id"], "members": g["members"]} for g in groups],
                "pre_chorus_candidates": pcs}
-    (outdir / f"{name}.materials.json").write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_json(outdir / f"{name}.materials.json", payload)
 
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

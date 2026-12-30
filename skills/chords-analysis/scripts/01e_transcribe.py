@@ -262,8 +262,9 @@ def process(audio: Path, outdir: Path, stems_wanted, onset_thr, frame_thr, min_n
     }
     if accompaniment:
         doc["accompaniment_review"] = accompaniment
+    from pipeline_io import atomic_write_json
     dest = outdir / f"{audio.stem}.transcription.json"
-    dest.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_json(dest, doc)
     print(f"[{audio.name}] transcription: {len(all_notes)} notes "
           f"({', '.join(k + '=' + str(v.get('notes', 'x')) for k, v in per_stem.items())})"
           f" -> {dest}", flush=True)

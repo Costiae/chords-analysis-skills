@@ -144,6 +144,15 @@ def main():
         out.append(tr("- Melody notes {melody} / Bass notes {bass} / Inversions {inversions}",
                       "- 旋律 {melody} 音 / 低音 {bass} 音 / 转位 {inversions}",
                       melody=v.get("melody_notes"), bass=v.get("bass_notes"), inversions=v.get("bass_inversions")))
+    rc = doc.get("repeat_consistency") or {}
+    if rc.get("repeat_groups") and rc.get("post_agreement") is not None:
+        out.append(tr(
+            "- Repeated-bar consistency {post:.1%} (pre-consensus {pre:.1%}, "
+            "{groups} groups / {bars} bars, calibrated {adjusted} bars)",
+            "- 重复小节一致率 {post:.1%}（校准前 {pre:.1%}，{groups} 组 / {bars} 小节，已校准 {adjusted} 小节）",
+            post=rc["post_agreement"], pre=rc.get("pre_agreement", rc["post_agreement"]),
+            groups=len(rc["repeat_groups"]), bars=rc.get("bars_in_groups", 0),
+            adjusted=rc.get("bars_adjusted", 0)))
     out.append("")
 
     if meter_map or meter_review or key_changes:
@@ -206,6 +215,8 @@ def main():
         out.append(tr("## Harmony by Section", "## 段落和声摘要"))
         out.append("")
         for s in segments:
+            if s["end"] - s["start"] < 0.5:
+                continue
             seg_chords = [c for c in chords if s["start"] <= c["start"] < s["end"]]
             if not seg_chords or all(c["label"] == "N" for c in seg_chords):
                 continue
@@ -280,6 +291,34 @@ def main():
             out.append(render_materials(song, materials["segments"], materials["materials"],
                                         materials["pre_chorus_candidates"], combined=True, lang=args.lang))
 
+    if args.combined and rc.get("repeat_groups"):
+        out.append(tr("## Repeated-Bar Consistency", "## 重复小节一致性校验"))
+        out.append("")
+        out.append(tr(
+            "Acoustically matched bars (verified by mean-centered harmonic, bass, and octave CQT profiles) "
+            "are reconciled per beat slot so identical measures do not drift across window boundaries.",
+            "对声学高度一致的重复小节（综合去均值和声、低音与八度 CQT 特征，避免误并改配和声），"
+            "按拍位做加权共识校准，消除滑窗边缘和阈值抖动导致的前后矛盾。"))
+        out.append("")
+        out.append(tr("| Group | Matched bars | Min H / B sim | Consensus | Calibrated bars |",
+                      "| 重复组 | 匹配小节 | 最低和声/低音相似度 | 共识和弦 | 已校准小节 |"))
+        out.append("|---|---|---|---|---|")
+        for grp in rc["repeat_groups"]:
+            bar_str = ", ".join(f"m{b}" for b in grp["bars"])
+            adj = ", ".join(f"m{b}" for b in grp.get("adjusted_bars") or []) or "—"
+            cons = " → ".join(grp.get("consensus") or ["—"])
+            out.append(f"| {grp['id']} | {bar_str} | {grp['min_harm_sim']:.2f} / {grp['min_bass_sim']:.2f} | "
+                       f"{cons} | {adj} |")
+        out.append("")
+        rem = rc.get("remaining_conflicts") or []
+        if rem:
+            out.append(tr("### Unresolved Repeat Disagreements", "### 尚未收敛的重复小节分歧"))
+            out.append("")
+            for item in rem:
+                obs = ", ".join(f"m{k}={v}" for k, v in (item.get("observed") or {}).items())
+                out.append(f"- {item['group']} · beat {item['beat']} (share {item['consensus_share']:.0%}): {obs}")
+            out.append("")
+
     if args.combined and doc.get("timeline_edit"):
         edit = doc["timeline_edit"]
         manual_count = sum(c.get("confidence") == "manual" for c in chords)
@@ -323,8 +362,9 @@ def main():
 
     text = "\n".join(out)
     suffix = "analysis" if args.combined else "map"
+    from pipeline_io import atomic_write_text
     dest = Path(args.outdir) / f"{Path(args.input).stem.removesuffix('.chords')}.{suffix}.md"
-    dest.write_text(text, encoding="utf-8")
+    atomic_write_text(dest, text)
     print(text)
     print(f"\n-> {dest}")
 

@@ -108,7 +108,7 @@ def voice_check(chords, transcription, span=None):
 
 
 # Limit the initial vocabulary to structures for which we can require every distinct tone.
-SYMBOLIC_QUALITIES = ("maj", "min", "sus2", "sus4", "dim", "aug", "7", "maj7", "min7", "hdim7", "dim7")
+SYMBOLIC_QUALITIES = ("maj", "min", "sus2", "sus4", "dim", "aug", "7", "maj7", "min7", "hdim7", "dim7", "7#5", "7b5")
 
 
 def chord_components(label):

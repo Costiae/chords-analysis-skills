@@ -151,8 +151,9 @@ def process(audio: Path, outdir: Path, manual_meter=None) -> bool:
             print(f"[{orig_stem}] invalid meter map: {exc}", file=sys.stderr)
             return False
     doc["source_sha256"] = digest
+    from pipeline_io import atomic_write_json
     dest = outdir / f"{orig_stem}.struct.json"
-    dest.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_json(dest, doc)
     segs = doc["segments"]
     print(f"[{orig_stem}] OK bpm={doc['bpm']} beats={len(doc['beats'])} "
           f"segments={len(segs)} engine={doc['engine']} -> {dest}", flush=True)

@@ -209,10 +209,11 @@ def check_stems(audio, outdir, report):
 
 
 def write_report(audio, outdir, report):
+    from pipeline_io import atomic_write_json
+
     outdir.mkdir(parents=True, exist_ok=True)
     path = outdir / (audio.stem + INSTRUMENTATION_SUFFIX)
-    path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return path
+    return atomic_write_json(path, report)
 
 
 def main():

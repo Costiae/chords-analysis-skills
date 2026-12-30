@@ -71,9 +71,137 @@ def fetch_btc(revision=None) -> bool:
         return False
 
 
+def _viterbi_smooth(log_probs, switch_penalty: float = 2.0):
+    """Exact O(T*C) sticky-HMM Viterbi decoding over frame log-probabilities.
+
+    Absorbs 1-2 frame boundary flickers without flattening genuine chord changes.
+    """
+    import numpy as np
+
+    lp = np.asarray(log_probs, dtype=np.float64)
+    if lp.ndim != 2 or lp.shape[0] == 0:
+        return np.zeros(0, dtype=np.int32)
+    if switch_penalty <= 0.0 or lp.shape[0] == 1:
+        return lp.argmax(axis=-1).astype(np.int32)
+
+    frames, classes = lp.shape
+    dp = lp[0].copy()
+    backptr = np.zeros((frames, classes), dtype=np.int32)
+    indices = np.arange(classes, dtype=np.int32)
+    for t in range(1, frames):
+        best_prev = int(np.argmax(dp))
+        switch_val = dp[best_prev] - switch_penalty
+        stay = dp >= switch_val
+        backptr[t] = np.where(stay, indices, best_prev)
+        dp = lp[t] + np.where(stay, dp, switch_val)
+
+    path = np.zeros(frames, dtype=np.int32)
+    path[-1] = int(np.argmax(dp))
+    for t in range(frames - 2, -1, -1):
+        path[t] = backptr[t + 1, path[t + 1]]
+    return path
+
+
+def _decode_btc_frames(path, idx_to_chord, frame_sec: float, duration: float):
+    """Collapse frame class indices into normalized Harte chord intervals."""
+    if len(path) == 0:
+        return []
+
+    def norm_label(idx: int) -> str:
+        label = str(idx_to_chord[idx])
+        if ":" not in label and label != "N":
+            label = f"{label}:maj"
+        return label
+
+    out = []
+    cur = int(path[0])
+    start_idx = 0
+    for i in range(1, len(path)):
+        nxt = int(path[i])
+        if nxt != cur:
+            s = round(start_idx * frame_sec, 3)
+            e = round(min(duration, i * frame_sec), 3)
+            if e > s:
+                out.append({"start": s, "end": e, "label": norm_label(cur)})
+            cur = nxt
+            start_idx = i
+    s = round(start_idx * frame_sec, 3)
+    e = round(max(s, duration), 3)
+    if e > s:
+        out.append({"start": s, "end": e, "label": norm_label(cur)})
+    return out
+
+
+def _btc_sliding_predict(wrapper, audio, *, stride: int = 18, switch_penalty: float = 2.0):
+    """Overlapping sliding-window BTC inference on one continuous full-track CQT.
+
+    Eliminates BTC's disjoint 10.0s chunk seams (both CQT reflection cuts and
+    Transformer edge hallucinations) by center-weighting log-probabilities across
+    overlapping 108-frame windows, followed by mild sticky-HMM Viterbi decoding.
+    """
+    import librosa
+    import numpy as np
+    import torch
+    import torch.nn.functional as F
+
+    sr_target = 22050
+    n_bins = 144
+    bins_per_octave = 24
+    hop_length = 2048
+    timestep = int(getattr(wrapper.model, "timestep", 108))
+
+    wav, _ = librosa.load(str(audio), sr=sr_target, mono=True)
+    duration = len(wav) / float(sr_target)
+    if len(wav) == 0:
+        return []
+
+    cqt = librosa.cqt(
+        wav, sr=sr_target, n_bins=n_bins,
+        bins_per_octave=bins_per_octave, hop_length=hop_length,
+    )
+    feat = (np.log(np.abs(cqt) + 1e-6).T - wrapper._mean) / wrapper._std
+    total_frames = feat.shape[0]
+    if total_frames == 0:
+        return []
+
+    step = max(1, min(int(stride), timestep))
+    if total_frames <= timestep:
+        padded = np.pad(feat, ((0, timestep - total_frames), (0, 0)), mode="constant")
+        starts = [0]
+    else:
+        padded = feat
+        starts = list(range(0, total_frames - timestep + 1, step))
+        if starts[-1] != total_frames - timestep:
+            starts.append(total_frames - timestep)
+
+    # Smooth center-peaked weighting: edge frames of each 10s window carry 20x less weight
+    # than interior frames, while retaining a 0.05 floor for clean track start/end coverage.
+    win = (0.05 + 0.95 * (np.hanning(timestep + 2)[1:-1] ** 1.5)).astype(np.float64)
+    num_classes = len(wrapper._idx_to_chord)
+    lp_sum = np.zeros((total_frames, num_classes), dtype=np.float64)
+    w_sum = np.zeros((total_frames, 1), dtype=np.float64)
+
+    batch = np.stack([padded[s:s + timestep] for s in starts], axis=0)
+    with torch.no_grad():
+        x = torch.tensor(batch, dtype=torch.float32, device=wrapper._device)
+        for b0 in range(0, len(starts), 16):
+            xb = x[b0:b0 + 16]
+            attn_out, _ = wrapper.model.self_attn_layers(xb)
+            logits = wrapper.model.output_layer.output_projection(attn_out)
+            log_probs = F.log_softmax(logits, dim=-1).cpu().numpy()
+            for k, s in enumerate(starts[b0:b0 + 16]):
+                length = min(timestep, total_frames - s)
+                lp_sum[s:s + length] += log_probs[k, :length] * win[:length, None]
+                w_sum[s:s + length] += win[:length, None]
+
+    avg_lp = lp_sum / np.maximum(w_sum, 1e-9)
+    path = _viterbi_smooth(avg_lp, switch_penalty=switch_penalty)
+    frame_sec = hop_length / float(sr_target)
+    return _decode_btc_frames(path, wrapper._idx_to_chord, frame_sec, duration)
+
+
 def _btc_detect(audio):
     """BTC 大词汇(170 和弦)推理。权重缺失时尝试自动拉取一次,仍失败则抛出。"""
-    import torch
     from transformers import AutoModel
 
     if not btc_available():
@@ -83,6 +211,24 @@ def _btc_detect(audio):
     model = AutoModel.from_pretrained(
         str(btc_local_dir()), trust_remote_code=True,
         large_voca=True, device="cpu")
+
+    stride_env = os.environ.get("CHORDS_BTC_STRIDE", "18").strip().lower()
+    pen_env = os.environ.get("CHORDS_BTC_SWITCH_PENALTY", "2.0").strip()
+    can_slide = (
+        stride_env not in ("0", "off", "false", "disjoint")
+        and hasattr(model, "model")
+        and hasattr(model.model, "self_attn_layers")
+        and hasattr(model.model, "output_layer")
+        and hasattr(model.model.output_layer, "output_projection")
+        and hasattr(model, "_mean")
+        and hasattr(model, "_std")
+        and hasattr(model, "_idx_to_chord")
+    )
+    if can_slide:
+        stride = int(stride_env) if stride_env.isdigit() else 18
+        switch_penalty = float(pen_env) if pen_env else 2.0
+        return _btc_sliding_predict(model, audio, stride=stride, switch_penalty=switch_penalty)
+
     preds = model.predict(str(audio))
     out = []
     for p in preds:

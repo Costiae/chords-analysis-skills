@@ -147,8 +147,9 @@ def process(audio: Path, outdir: Path, engine_arg: str):
     }
     if ensemble:
         doc["ensemble"] = ensemble
+    from pipeline_io import atomic_write_json
     dest = outdir / f"{orig_stem}.raw.json"
-    dest.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_json(dest, doc)
     print(f"[{orig_stem}] OK {len(result)} chords (engine={doc['song']['engine']}) "
           f"-> {dest}", flush=True)
     return True

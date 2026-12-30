@@ -13,6 +13,8 @@ from pathlib import Path
 from collections import defaultdict
 from typing import Optional
 
+from pipeline_io import atomic_write_json, atomic_write_text, extract_source_sha256
+
 if sys.stdout.encoding and sys.stdout.encoding.lower() not in ("utf-8", "utf8"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -67,12 +69,15 @@ def fmt_sec(s):
 def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: Optional[Path],
             voices_file: Optional[Path] = None, quality_file: Optional[Path] = None,
             transcription_file: Optional[Path] = None, force_quality: bool = False,
-            allow_stem_transcription: bool = True, instrumentation_file: Optional[Path] = None):
+            allow_stem_transcription: bool = True, instrumentation_file: Optional[Path] = None,
+            repeat_consensus: bool = True):
     sys.path.insert(0, str(Path(__file__).parent))
+    import chord_consistency as CC
     import harmony as H
 
     doc = json.loads(path.read_text(encoding="utf-8-sig"))
-    published = outdir / f"{path.stem.removesuffix('.raw')}.chords.json"
+    stem = path.stem.removesuffix(".raw")
+    published = outdir / f"{stem}.chords.json"
     digest = (doc.get("song") or {}).get("source_sha256")
     if digest and published.is_file():
         existing = json.loads(published.read_text(encoding="utf-8-sig"))
@@ -81,16 +86,19 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
             return
     chords = merge_short(doc["chords"])
 
-    # 时长加权直方图
-    hist = defaultdict(float)
-    for c in chords:
-        hist[c["label"]] += c["end"] - c["start"]
-    hist = {k: round(v, 1) for k, v in sorted(hist.items(), key=lambda x: -x[1])}
-
     # 结构层(优先 01b_structure.py 产物;否则 --bars 显式文件)
-    struct = None
-    if struct_file and struct_file.exists():
-        struct = json.loads(struct_file.read_text(encoding="utf-8-sig"))
+    def load_matching(sidecar_path: Optional[Path], label: str):
+        if not sidecar_path or not sidecar_path.exists():
+            return None
+        loaded = json.loads(sidecar_path.read_text(encoding="utf-8-sig"))
+        side_digest = extract_source_sha256(loaded)
+        if digest and side_digest and side_digest != digest:
+            print(f"[{path.stem}] ignoring stale {label} ({sidecar_path.name}: sha256 mismatch)",
+                  file=sys.stderr)
+            return None
+        return loaded
+
+    struct = load_matching(struct_file, "struct")
     beats, downbeats, segments = None, None, None
     meter_map = []
     if struct:
@@ -101,10 +109,32 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
     elif beats_file and beats_file.exists():
         beats = json.loads(beats_file.read_text(encoding="utf-8"))["beats"]
 
+    ens = doc.get("ensemble")
+    conflicts = H.ensemble_evidence(ens) if ens else None
+
+    # 声学重复小节一致性共识:同一乐句/伴奏重复出现但局部识别打架时，按拍位加权共识校准
+    repeat_report = None
+    if repeat_consensus and downbeats and len(downbeats) >= 2:
+        audio_path = CC.resolve_audio_path(doc.get("song") or {}, outdir, stem)
+        if audio_path is not None:
+            try:
+                bar_feats = CC.extract_bar_features(
+                    audio_path, downbeats, beats,
+                    float((doc.get("song") or {}).get("duration_sec") or 0.0),
+                )
+                chords, repeat_report = CC.reconcile_repeat_bars(chords, bar_feats, conflicts)
+            except Exception as exc:
+                print(f"[{path.stem}] repeat consistency skipped: {type(exc).__name__}: {exc}",
+                      file=sys.stderr)
+
+    # 时长加权直方图
+    hist = defaultdict(float)
+    for c in chords:
+        hist[c["label"]] += c["end"] - c["start"]
+    hist = {k: round(v, 1) for k, v in sorted(hist.items(), key=lambda x: -x[1])}
+
     # 旋律/低音层(01c_voices.py)
-    voices = None
-    if voices_file and voices_file.exists():
-        voices = json.loads(voices_file.read_text(encoding="utf-8-sig"))
+    voices = load_matching(voices_file, "voices")
     melody_notes = ((voices or {}).get("melody") or {}).get("notes") or []
     bass_notes = ((voices or {}).get("bass") or {}).get("notes") or []
 
@@ -112,7 +142,7 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
     quality_doc = None
     engine = (doc.get("song") or {}).get("engine", "")
     if quality_file and quality_file.exists() and (force_quality or "btc" not in engine.lower()):
-        quality_doc = json.loads(quality_file.read_text(encoding="utf-8-sig"))
+        quality_doc = load_matching(quality_file, "quality")
     quality_by_start = {}
     for q in ((quality_doc or {}).get("chords") or []):
         quality_by_start[round(q["start"], 3)] = q
@@ -126,32 +156,10 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
         return None
 
     out_chords = []
-    meter_starts = [item["bar"] for item in meter_map]
     for c in chords:
-        bar = beat = None
-        signature = None
-        if downbeats:
-            # 下拍已知:小节号 = 下拍索引,拍内位置按 beats 推
-            i = bisect.bisect_right(downbeats, c["start"] + 1e-6) - 1
-            if i >= 0:
-                grid = beats or downbeats
-                first = bisect.bisect_left(grid, downbeats[i] - 1e-6)
-                j = bisect.bisect_right(grid, c["start"] + 1e-6) - 1
-                beat = max(1, j - first + 1)
-                bar = i + 1
-                if meter_map:
-                    change = meter_map[max(0, bisect.bisect_right(meter_starts, bar) - 1)]
-                    signature = [change["numerator"], change["denominator"]]
-                    if change["source"] == "manual":
-                        if i + 1 < len(downbeats):
-                            fraction = (c["start"] - downbeats[i]) / (downbeats[i + 1] - downbeats[i])
-                            beat = 1 + int(fraction * signature[0])
-                        beat = min(signature[0], max(1, beat))
-        elif beats:
-            i = bisect.bisect_right(beats, c["start"]) - 1
-            if i >= 0:
-                bar, beat = divmod(i, 4)
-                bar, beat = bar + 1, beat + 1
+        bar, beat, signature = CC.assign_bar_beat(
+            c["start"], c["end"], downbeats, beats, meter_map
+        )
         if bass_notes:
             bass_pc, bass_w, bass_tot = H.dominant_bass_pc(bass_notes, c["start"], c["end"])
             bass_share = round(bass_w / bass_tot, 2) if bass_tot else None
@@ -176,20 +184,33 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
         if qsource:
             entry["quality_source"] = qsource
             entry["quality_margin"] = qmargin
+        if c.get("repeat_group"):
+            entry["repeat_group"] = c["repeat_group"]
+        if c.get("repeat_adjusted_from"):
+            entry["repeat_adjusted_from"] = c["repeat_adjusted_from"]
         out_chords.append(entry)
 
-    # 全曲统计按投票区间计时，单个和弦也保留实际冲突占比。
-    ens = doc.get("ensemble")
-    conflicts = None
-    if ens:
-        conflicts = H.ensemble_evidence(ens)
+    # 全曲统计按投票区间计时，单个和弦保留实际冲突占比；微小的边界抖动(<15%)不误报 conflict。
+    if conflicts:
+        engines_list = conflicts.get("engines") or []
+        secondary_eng = engines_list[1] if len(engines_list) >= 2 else None
         disagreements = [it for it in conflicts["intervals"] if not it["agree"]]
         for c in out_chords:
-            seconds = sum(max(0.0, min(c["end"], it["end"]) - max(c["start"], it["start"]))
-                          for it in disagreements)
-            if seconds > 0:
+            span = max(1e-6, c["end"] - c["start"])
+            if c.get("repeat_adjusted_from") and secondary_eng:
+                cid = H.chord_identity(c["label"])
+                seconds = sum(
+                    max(0.0, min(c["end"], it["end"]) - max(c["start"], it["start"]))
+                    for it in conflicts["intervals"]
+                    if H.chord_identity(it.get(secondary_eng, "N")) != cid
+                )
+            else:
+                seconds = sum(max(0.0, min(c["end"], it["end"]) - max(c["start"], it["start"]))
+                              for it in disagreements)
+            share = round(seconds / span, 3)
+            if share >= 0.15:
                 c["confidence"] = "conflict"
-                c["conflict_share"] = round(seconds / (c["end"] - c["start"]), 3)
+                c["conflict_share"] = share
 
     song = dict(doc["song"])
     song_dur = float(song.get("duration_sec") or 1.0)
@@ -286,22 +307,58 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
             dur = seg["end"] - seg["start"]
             strong = (dur >= 12 and len(seg_chords) >= 4
                       and seg_keys[0]["score"] >= 0.5)
-            # 稳定性先验:上一段调性在本段得分接近最优时保持不变
-            # (解决 A major ↔ F# minor / Bb major ↔ G minor 这类关系调摇摆)
+            # 稳定性先验:
+            # 1) 首个强段落若与全曲主调互为关系大小调且分差极小(或全曲主调有明确属→主解决),
+            #    优先沿用全曲主调,避免开头 0.01 分差误切到关系大/小调后再在半途报“虚假转调”;
+            # 2) 相邻段互为关系大小调(同七声音集)时提高切换门槛(0.22),真正换调(departure)仍保持 0.12。
+            def has_dom_cadence(chord_rows, key_str):
+                if not key_str or " " not in key_str:
+                    return False
+                kr, km = key_str.split(" ", 1)
+                tonic_pc = H.pc_index(kr)
+                dom_pc = (tonic_pc + 7) % 12
+                expected_tonic_q = "min" if km == "minor" else "maj"
+                for a, b in zip(chord_rows, chord_rows[1:]):
+                    ra, qa = H.parse_label(a["label"])
+                    rb, qb = H.parse_label(b["label"])
+                    if not ra or not rb:
+                        continue
+                    qa, qb = H.canonical_quality(qa), H.canonical_quality(qb)
+                    if (H.pc_index(ra) == dom_pc and qa in ("maj", "7", "9", "7b9", "7#9", "7#5", "aug7")
+                            and H.pc_index(rb) == tonic_pc and qb.startswith(expected_tonic_q)):
+                        return True
+                return False
+
             winner = H.canonical_key_name(seg_keys[0]["key"])
             candidates = {H.canonical_key_name(k["key"]): k for k in seg_keys}
             previous_score = candidates.get(previous_key, {}).get("score")
             margin = (round(seg_keys[0]["score"] - previous_score, 3)
                       if previous_score is not None else None)
             if strong:
-                stable = previous_key and winner != previous_key and margin is not None and margin < .12
-                selected = previous_key if stable else winner
-                seg["key"], seg["key_source"] = selected, "stable" if stable else "estimated"
-                if previous_key and selected != previous_key:
-                    key_changes.append({"time": start, "from": previous_key, "to": selected,
-                                        "evidence_end": end, "margin": margin,
-                                        "chords": len(seg_chords),
-                                        "source": "section_estimate"})
+                if not previous_key and key and winner != key and H.is_relative_key(winner, key):
+                    global_score = candidates.get(key, {}).get("score")
+                    global_gap = (round(seg_keys[0]["score"] - global_score, 3)
+                                  if global_score is not None else None)
+                    cadence_favors_global = (has_dom_cadence(seg_chords, key)
+                                             and not has_dom_cadence(seg_chords, winner))
+                    if (global_gap is not None and global_gap < 0.08) or (cadence_favors_global and (global_gap or 0) < 0.15):
+                        selected, seg_source = key, "global_prior"
+                    else:
+                        selected, seg_source = winner, "estimated"
+                    seg["key"], seg["key_source"] = selected, seg_source
+                else:
+                    rel_shift = bool(previous_key and H.is_relative_key(previous_key, winner))
+                    threshold = 0.22 if rel_shift else 0.12
+                    stable = (previous_key and winner != previous_key
+                              and margin is not None and margin < threshold)
+                    selected = previous_key if stable else winner
+                    seg["key"], seg["key_source"] = selected, "stable" if stable else "estimated"
+                    if previous_key and selected != previous_key:
+                        key_changes.append({"time": start, "from": previous_key, "to": selected,
+                                            "evidence_end": end, "margin": margin,
+                                            "relation": "relative" if rel_shift else "departure",
+                                            "chords": len(seg_chords),
+                                            "source": "section_estimate"})
                 previous_key = selected
             else:
                 seg["key"] = previous_key or key or winner
@@ -344,7 +401,31 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
         slash = (c["bass_pc"] if (c["bass_pc"] is not None and c["bass_pc"] in pcs
                                   and (c.get("bass_share") or 0) >= 0.5) else None)
         c["label"] = H.respell_label(c["label"], f, slash)
+        if c.get("repeat_adjusted_from"):
+            c["repeat_adjusted_from"] = H.respell_label(c["repeat_adjusted_from"], f)
         c["key_context"] = k
+
+    if repeat_report:
+        bar_times = {}
+        if downbeats:
+            for idx_db, t_db in enumerate(downbeats, 1):
+                bar_times[idx_db] = float(t_db)
+            bar_times[0] = 0.0
+
+        def group_flats(bars_list):
+            if bars_list and bars_list[0] in bar_times:
+                gk = key_for_time(bar_times[bars_list[0]])
+                if gk:
+                    return H.is_flat_key(gk)
+            return H.is_flat_key(key) if key else use_flats
+
+        for grp in repeat_report.get("repeat_groups") or []:
+            gf = group_flats(grp.get("bars") or [])
+            grp["consensus"] = [H.respell_label(lbl, gf) for lbl in grp.get("consensus") or []]
+        for rc in repeat_report.get("remaining_conflicts") or []:
+            gf = group_flats(rc.get("bars") or [])
+            rc["observed"] = {k_bar: H.respell_label(v_lbl, gf)
+                              for k_bar, v_lbl in (rc.get("observed") or {}).items()}
 
     hist = {}
     for c in out_chords:
@@ -382,6 +463,8 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
     }
     if conflicts:
         result["ensemble"] = conflicts
+    if repeat_report:
+        result["repeat_consistency"] = repeat_report
     if struct:
         result["structure"] = {
             "engine": struct.get("engine"),
@@ -442,12 +525,12 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
     outdir.mkdir(parents=True, exist_ok=True)
     stem = path.stem.removesuffix(".raw")
     dest = outdir / f"{stem}.chords.json"
-    dest.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_json(dest, result)
 
     # MIREX .lab(等音规范化后的标签)
     lab = outdir / f"{stem}.lab"
-    lab.write_text("\n".join(f"{c['start']:.3f}\t{c['end']:.3f}\t{H.to_harte(c['label'])}"
-                             for c in out_chords), encoding="utf-8")
+    atomic_write_text(lab, "\n".join(f"{c['start']:.3f}\t{c['end']:.3f}\t{H.to_harte(c['label'])}"
+                                     for c in out_chords))
 
     # 控制台摘要
     top = ", ".join(f"{k}({fmt_sec(v)})" for k, v in list(hist.items())[:8])
@@ -456,6 +539,13 @@ def process(path: Path, outdir: Path, beats_file: Optional[Path], struct_file: O
     if conflicts:
         print(f"  ensemble: root={conflicts['root_agreement']:.1%}, "
               f"core={conflicts['agreement']:.1%}, conflict={conflicts['conflict_seconds']:.1f}s")
+    if repeat_report and repeat_report.get("repeat_groups"):
+        pre = repeat_report.get("pre_agreement")
+        post = repeat_report.get("post_agreement")
+        print(f"  repeats: {len(repeat_report['repeat_groups'])} groups "
+              f"({repeat_report['bars_in_groups']} bars), adjusted={repeat_report['bars_adjusted']}, "
+              f"agreement={pre:.1%}->{post:.1%}" if pre is not None and post is not None else
+              f"  repeats: {len(repeat_report['repeat_groups'])} groups")
     if segments:
         seg_line = " ".join(f"{s['label']}[{fmt_sec(s['start'])}]" for s in segments)
         print(f"  structure: {seg_line}")
@@ -472,14 +562,19 @@ def main():
     ap.add_argument("--bars", default=None, help="beats json, {'beats':[...]}")
     ap.add_argument("--struct", default=None,
                     help="01b_structure.py 输出 (.struct.json);缺省时自动在 outdir 找同名文件")
+    ap.add_argument("--no-struct", action="store_true", help="忽略自动发现的结构文件")
     ap.add_argument("--voices", default=None,
                     help="01c_voices.py 输出 (.voices.json);缺省时自动在 outdir 找同名文件")
     ap.add_argument("--no-voices", action="store_true", help="忽略自动发现的分轨候选")
     ap.add_argument("--quality", default=None,
                     help="01d_quality.py 输出 (.quality.json);缺省时自动在 outdir 找同名文件")
+    ap.add_argument("--no-quality", action="store_true", help="忽略自动发现的质量扩展文件")
     ap.add_argument("--transcription", default=None,
                     help="01e_transcribe.py 输出 (.transcription.json);缺省时自动发现")
+    ap.add_argument("--no-transcription", action="store_true", help="忽略自动发现的转写文件")
     ap.add_argument("--instrumentation", type=Path, help="同一录音的配器与分轨路由报告")
+    ap.add_argument("--no-repeat-consensus", action="store_true",
+                    help="跳过声学重复小节一致性共识校准")
     args = ap.parse_args()
     src = Path(args.input)
     files = [src] if src.is_file() else sorted(src.glob("*.raw.json"))
@@ -492,13 +587,14 @@ def main():
         tf = Path(args.transcription) if args.transcription else \
              Path(args.outdir) / f"{stem}.transcription.json"
         process(f, Path(args.outdir), beats,
-                sf if sf.exists() else None,
+                sf if (args.struct or not args.no_struct) and sf.exists() else None,
                 vf if (args.voices or not args.no_voices) and vf.exists() else None,
-                qf if qf.exists() else None,
-                tf if tf.exists() else None,
+                qf if (args.quality or not args.no_quality) and qf.exists() else None,
+                tf if (args.transcription or not args.no_transcription) and tf.exists() else None,
                 force_quality=bool(args.quality),
                 allow_stem_transcription=bool(args.transcription) or not args.no_voices,
-                instrumentation_file=args.instrumentation)
+                instrumentation_file=args.instrumentation,
+                repeat_consensus=not args.no_repeat_consensus)
 
 
 if __name__ == "__main__":

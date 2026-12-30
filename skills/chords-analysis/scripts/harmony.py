@@ -274,6 +274,23 @@ def relative_key_candidates(key_str):
             "subdominant": f"{pc_name((i + 5) % 12)} major"}
 
 
+def is_relative_key(key_a: str, key_b: str) -> bool:
+    """Return True iff key_a and key_b are relative major/minor (same 7-note diatonic set)."""
+    if not key_a or not key_b:
+        return False
+    try:
+        ra, ma = key_a.split(" ", 1)
+        rb, mb = key_b.split(" ", 1)
+        pa, pb = pc_index(ra), pc_index(rb)
+    except ValueError:
+        return False
+    if ma == "major" and mb == "minor":
+        return (pa - 3) % 12 == pb
+    if ma == "minor" and mb == "major":
+        return (pb - 3) % 12 == pa
+    return False
+
+
 def is_flat_key(key_str: str) -> bool:
     """按音级判断调号是否用降号——'D# major' 与 'Eb major' 等价,都返回 True。"""
     root, mode = key_str.split(" ", 1)

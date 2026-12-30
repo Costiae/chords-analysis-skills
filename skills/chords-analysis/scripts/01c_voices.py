@@ -215,8 +215,9 @@ def process(audio: Path, outdir: Path, do_melody=True, do_bass=True,
 
     if "melody" not in doc and "bass" not in doc:
         return False
+    from pipeline_io import atomic_write_json
     dest = outdir / f"{orig_stem}.voices.json"
-    dest.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_json(dest, doc)
     print(f"[{orig_stem}] OK -> {dest}", flush=True)
     return True
 

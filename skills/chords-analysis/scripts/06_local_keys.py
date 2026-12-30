@@ -430,14 +430,14 @@ def process(path: Path, outdir: Path, window, hop, threshold, min_strength, json
         events = [e for e in events if e["strength"] == "strong"]
 
     name = path.name.replace(".chords.json", "")
+    from pipeline_io import atomic_write_json, atomic_write_text
     if not json_only:
         md = build_md(song, breaks, events, window=window, hop=hop, threshold=threshold, lang=lang)
-        (outdir / f"{name}.localkeys.md").write_text(md, encoding="utf-8")
+        atomic_write_text(outdir / f"{name}.localkeys.md", md)
     payload = {"schema": "localkeys-v1", "source_sha256": song.get("source_sha256"), "window": window, "hop": hop,
                "threshold": threshold, "breaks": breaks, "events": events,
                "key_changes": changes or []}
-    (outdir / f"{name}.localkeys.json").write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_json(outdir / f"{name}.localkeys.json", payload)
 
     print(f"[{name}] breaks={len(breaks)} events={len(events)}")
     tr = translator(lang)

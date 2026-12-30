@@ -142,10 +142,22 @@ def inspect(path, start, end):
 
     struct = sidecar("struct")
     materials = sidecar("materials").get("segments", [])
-    segments = overlapping(materials, start, end)
-    material_ids = {s.get("material") for s in segments} - {None, "-"}
-    repeats = [{k: s.get(k) for k in ("start", "end", "material", "label")}
-               for s in materials if s.get("material") in material_ids and s not in segments]
+    if materials:
+        segments = overlapping(materials, start, end)
+        material_ids = {s.get("material") for s in segments} - {None, "-"}
+        repeats = [{k: s.get(k) for k in ("start", "end", "material", "label")}
+                   for s in materials if s.get("material") in material_ids and s not in segments]
+    else:
+        struct_segments = [s for s in struct.get("segments", [])
+                           if s.get("label") not in (None, "", "start", "end")]
+        matched = overlapping(struct_segments, start, end)
+        labels = {s.get("label") for s in matched} - {None, ""}
+        segments = [{"start": s.get("start"), "end": s.get("end"),
+                     "material": s.get("label"), "label": s.get("label")}
+                    for s in matched]
+        repeats = [{"start": s.get("start"), "end": s.get("end"),
+                    "material": s.get("label"), "label": s.get("label")}
+                   for s in struct_segments if s.get("label") in labels and s not in matched]
     local = sidecar("localkeys")
     return {"schema": "cross-verification-span-v1", "source_sha256": digest,
             "recording_seconds": [start, end], "primary_file": path.name, "artifacts": inventory,

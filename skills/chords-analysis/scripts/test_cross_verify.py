@@ -114,6 +114,29 @@ class SpanEvidenceTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 inspect(src, 1.5, 2.5)
 
+    def test_repeat_alignment_falls_back_to_struct_segments_without_materials(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            src = folder / "track.chords.json"
+            song = {"source_sha256": "orig", "duration_sec": 40}
+            src.write_text(json.dumps({"song": song, "chords": [{"start": 10, "end": 12, "label": "C:min"}]}))
+            (folder / "track.struct.json").write_text(json.dumps({
+                "source_sha256": "orig",
+                "beats": [float(i) for i in range(40)],
+                "segments": [
+                    {"start": 0.0, "end": 8.0, "label": "intro"},
+                    {"start": 8.0, "end": 20.0, "label": "chorus"},
+                    {"start": 20.0, "end": 32.0, "label": "chorus"},
+                    {"start": 32.0, "end": 40.0, "label": "end"},
+                ],
+            }))
+            result = inspect(src, 10.0, 12.0)
+            ctx = result["derived_context"]
+            self.assertEqual(len(ctx["material_segments"]), 1)
+            self.assertEqual(ctx["material_segments"][0]["label"], "chorus")
+            self.assertEqual(len(ctx["repeat_search_regions"]), 1)
+            self.assertEqual(ctx["repeat_search_regions"][0]["start"], 20.0)
+
 
 if __name__ == "__main__":
     unittest.main()
